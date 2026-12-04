@@ -724,10 +724,15 @@ type grammarFallback struct {
 	Filenames  []string
 }
 
-// Emacs Lisp is excluded from the curated set because its library-name
-// regexes make up about a quarter of the curated grammar data.
 var grammarFallbacks = []grammarFallback{
 	{
+		Missing:    "source.mdx",
+		Fallback:   "text.html.markdown",
+		Extensions: []string{"mdx"},
+	},
+	{
+		// Emacs Lisp is excluded because its library-name regexes make up
+		// about a quarter of the curated grammar data.
 		Missing:    "source.emacs.lisp",
 		Fallback:   "source.commonlisp",
 		Aliases:    []string{"elisp", "emacs-lisp"},

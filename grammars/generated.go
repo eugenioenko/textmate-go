@@ -1472,6 +1472,7 @@ var generatedExtensions = map[string]string{
 	"mbti":            "source.moonbit",
 	"mbtx":            "source.moonbit",
 	"md":              "text.html.markdown",
+	"mdx":             "text.html.markdown",
 	"mjs":             "source.js",
 	"ml":              "source.ocaml",
 	"mli":             "source.ocaml",

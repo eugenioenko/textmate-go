@@ -217,6 +217,41 @@ func TestEmacsLispFallbackAppliesOnlyWhenExcluded(t *testing.T) {
 	}
 }
 
+func TestMDXFallbackAppliesOnlyWhenExcluded(t *testing.T) {
+	markdown := grammarMetadata{
+		ID: "markdown", DisplayName: "Markdown", ScopeName: "text.html.markdown",
+		Aliases: []string{"md"}, FileTypes: []string{"md"}, Asset: "data/markdown.json.gz",
+	}
+	mdx := grammarMetadata{
+		ID: "mdx", DisplayName: "MDX", ScopeName: "source.mdx",
+		FileTypes: []string{"mdx"}, Asset: "data/mdx.json.gz",
+	}
+	for _, test := range []struct {
+		name     string
+		grammars []grammarMetadata
+		want     string
+	}{
+		{"excluded", []grammarMetadata{markdown}, `"mdx": "text.html.markdown"`},
+		{"included", []grammarMetadata{markdown, mdx}, `"mdx": "source.mdx"`},
+		{"no markdown", []grammarMetadata{mdx}, `"mdx": "source.mdx"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "generated.go")
+			if err := writeGeneratedGo(path, "revision", test.grammars); err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			output := strings.Join(strings.Fields(string(data)), " ")
+			if !strings.Contains(output, test.want) {
+				t.Errorf("generated output does not contain %q", test.want)
+			}
+		})
+	}
+}
+
 type fixtureGrammar struct {
 	id              string
 	displayName     string
