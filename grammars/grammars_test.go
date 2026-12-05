@@ -63,6 +63,8 @@ func TestForFilename(t *testing.T) {
 		"script.py":                "source.python",
 		"script.sh":                "source.shell",
 		"README.md":                "text.html.markdown",
+		"page.mdx":                 "text.html.markdown",
+		"docs/PAGE.MDX":            "text.html.markdown",
 		"SRC/HELLO.CPP":            "source.cpp",
 		"component.test.tsx":       "source.tsx",
 		"Dockerfile":               "source.dockerfile",
