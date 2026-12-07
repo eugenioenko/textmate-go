@@ -11,15 +11,18 @@ Git commit messages use the dedicated `git-commit` grammar (`text.git-commit`).
 comments and file statuses and includes the bundled `source.diff` grammar for
 verbose commit diffs.
 
-PHP files (`.php`, `.php4`, `.php5`, `.phtml`, `.ctp`) use `php-html`
+PHP files (`.php`, `.php4`, `.php5`, `.phtml`, `.ctp`) use the `php` grammar
 (`text.html.php`), VS Code's file-level PHP grammar: HTML with embedded CSS and
 JavaScript, and `source.php` between `<?php` and `?>`. The source package ships
-only `source.php`, which treats a whole file as PHP, so `php-html` is vendored
-in `supplemental/` and listed in `supplemental/manifest.json`, with its source
-commit and license text. The generator reads it with `-supplemental`; a
-supplemental grammar's file types take precedence over every generated mapping.
-The `php` language ID still resolves to `source.php`, so Markdown code
-fences and other embedders keep the PHP-only grammar.
+only `source.php`, which treats a whole file as PHP, so the file-level grammar
+is vendored in `supplemental/` and listed in `supplemental/manifest.json`, with
+its source commit and license text. The generator reads it with
+`-supplemental`; a supplemental grammar's file types take precedence over every
+generated mapping. As in VS Code, the `php` ID names the file-level grammar; the
+source package's PHP-only grammar is cataloged as `php-source` ("PHP Source").
+Grammars that embed PHP, such as Markdown's fenced code, include `source.php`
+by scope and are unaffected. A PHP snippet without `<?php`, such as a Markdown
+preview code block, needs `php-source`.
 
 `Infos` exposes the pinned catalog metadata for the embedded set: each
 grammar's canonical language ID, display name, scope, aliases, and declared

@@ -63,8 +63,8 @@ func TestEmbeddedCorpus(t *testing.T) {
 	for _, fixture := range manifest.Files {
 		fixture := fixture
 		t.Run(strings.ReplaceAll(fixture.File, "/", "_"), func(t *testing.T) {
-			scopeName := scopeForGrammarID(fixture.Grammar)
-			if scopeName == "" {
+			scopeName := sourceScopeForGrammarID(t, packageRoot, fixture.Grammar)
+			if !Has(scopeName) {
 				t.Fatalf("corpus grammar %q is unexpectedly not embedded", fixture.Grammar)
 			}
 			filename := filepath.Join(repositoryRoot, "conformance", "corpus", fixture.File)
@@ -185,13 +185,21 @@ func TestEmbeddedExternalDependenciesAreDocumented(t *testing.T) {
 	}
 }
 
-func scopeForGrammarID(id string) string {
-	for scopeName, asset := range generatedAssets {
-		if strings.TrimSuffix(filepath.Base(asset), ".json.gz") == id {
-			return scopeName
-		}
+// Corpus grammar names are tm-grammars IDs, which the embedded catalog may
+// rename (php is php-source there).
+func sourceScopeForGrammarID(t *testing.T, packageRoot, id string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(packageRoot, "grammars", id+".json"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	return ""
+	var grammar struct {
+		ScopeName string `json:"scopeName"`
+	}
+	if err := json.Unmarshal(data, &grammar); err != nil {
+		t.Fatal(err)
+	}
+	return grammar.ScopeName
 }
 
 func splitLines(contents string) []string {

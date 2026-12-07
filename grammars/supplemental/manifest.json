@@ -1,6 +1,6 @@
 [
   {
-    "id": "php-html",
+    "id": "php",
     "displayName": "PHP",
     "fileTypes": ["php", "php4", "php5", "phtml", "ctp"],
     "license": "MIT",

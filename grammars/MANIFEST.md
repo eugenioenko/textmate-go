@@ -80,7 +80,7 @@
 | `openscad` | `source.scad` | MIT | [openscad](https://github.com/tbuser/openscad.tmbundle/blob/5962175ed355c2d58dc1991801c229809363e999/Syntaxes/OpenSCAD.tmLanguage) (`5962175ed355c2d58dc1991801c229809363e999`) |
 | `pascal` | `source.pascal` | MIT | [pascal](https://github.com/alefragnani/vscode-language-pascal/blob/f2d6345bd9fe83932f4d04fcacf98ce7d74b8034/syntaxes/pascal.tmLanguage) (`f2d6345bd9fe83932f4d04fcacf98ce7d74b8034`) |
 | `perl` | `source.perl` | MIT | [perl](https://github.com/microsoft/vscode/blob/e637ff1bf7f481134849625e982ec80df9b35bc8/extensions/perl/syntaxes/perl.tmLanguage.json) (`e637ff1bf7f481134849625e982ec80df9b35bc8`) |
-| `php` | `source.php` | MIT | [php](https://github.com/microsoft/vscode/blob/af600487b1e94374d9f48f57cbf2cad24656b07f/extensions/php/syntaxes/php.tmLanguage.json) (`af600487b1e94374d9f48f57cbf2cad24656b07f`) |
+| `php-source` | `source.php` | MIT | [php-source](https://github.com/microsoft/vscode/blob/af600487b1e94374d9f48f57cbf2cad24656b07f/extensions/php/syntaxes/php.tmLanguage.json) (`af600487b1e94374d9f48f57cbf2cad24656b07f`) |
 | `plsql` | `source.plsql.oracle` | MIT | [plsql](https://github.com/zabel-xyz/plsql-language/blob/256a6b8f04f2bdc5e60ce921646a5068957078d7/syntaxes/plsql.tmLanguage) (`256a6b8f04f2bdc5e60ce921646a5068957078d7`) |
 | `powerquery` | `source.powerquery` | MIT | [powerquery](https://github.com/microsoft/powerquery-language/blob/eed9810b5f78dfb63319bdbce80bca50419dfa50/PowerQuery.tmLanguage.json) (`eed9810b5f78dfb63319bdbce80bca50419dfa50`) |
 | `powershell` | `source.powershell` | MIT | [powershell](https://github.com/microsoft/vscode/blob/af600487b1e94374d9f48f57cbf2cad24656b07f/extensions/powershell/syntaxes/powershell.tmLanguage.json) (`af600487b1e94374d9f48f57cbf2cad24656b07f`) |
@@ -127,4 +127,4 @@
 | `xml` | `text.xml` | MIT | [xml](https://github.com/microsoft/vscode/blob/10a1d2a50a2882f5ae85bdb51eb04d3064fb9de9/extensions/xml/syntaxes/xml.tmLanguage.json) (`10a1d2a50a2882f5ae85bdb51eb04d3064fb9de9`) |
 | `yaml` | `source.yaml` | MIT | [yaml](https://github.com/textmate/yaml.tmbundle/blob/e54ceae3b719506dba7e481a77cea4a8b576ae46/Syntaxes/YAML.tmLanguage) (`e54ceae3b719506dba7e481a77cea4a8b576ae46`) |
 | `zig` | `source.zig` | MIT | [zig](https://github.com/ziglang/vscode-zig/blob/9c7bb7631f3af99331475b633aaf5b70345c6713/syntaxes/zig.tmLanguage.json) (`9c7bb7631f3af99331475b633aaf5b70345c6713`) |
-| `php-html` | `text.html.php` | MIT | [php-html](https://github.com/microsoft/vscode/blob/af600487b1e94374d9f48f57cbf2cad24656b07f/extensions/php/syntaxes/html.tmLanguage.json) (`af600487b1e94374d9f48f57cbf2cad24656b07f`) |
+| `php` | `text.html.php` | MIT | [php](https://github.com/microsoft/vscode/blob/af600487b1e94374d9f48f57cbf2cad24656b07f/extensions/php/syntaxes/html.tmLanguage.json) (`af600487b1e94374d9f48f57cbf2cad24656b07f`) |
