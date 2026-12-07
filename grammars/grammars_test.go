@@ -33,8 +33,8 @@ func TestLoad(t *testing.T) {
 
 func TestLoadAllConcurrently(t *testing.T) {
 	scopes := Scopes()
-	if len(scopes) != 125 {
-		t.Fatalf("len(Scopes()) = %d, want 125", len(scopes))
+	if len(scopes) != 126 {
+		t.Fatalf("len(Scopes()) = %d, want 126", len(scopes))
 	}
 	var wait sync.WaitGroup
 	for _, scopeName := range scopes {
@@ -92,6 +92,11 @@ func TestForFilename(t *testing.T) {
 		"init.el":                  "source.commonlisp",
 		"project/Cask":             "source.commonlisp",
 		".emacs":                   "source.commonlisp",
+		"index.php":                "text.html.php",
+		"legacy.php4":              "text.html.php",
+		"legacy.php5":              "text.html.php",
+		"view.phtml":               "text.html.php",
+		"template.ctp":             "text.html.php",
 		"unknown.extension-absent": "",
 	}
 	for filename, want := range tests {
@@ -158,6 +163,54 @@ func TestGitCommitGrammar(t *testing.T) {
 		if tc.scope == "" {
 			continue
 		}
+		found := false
+		for _, token := range result.Tokens {
+			if slices.Contains(token.Scopes, tc.scope) {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Errorf("line %q missing scope %q: %#v", tc.line, tc.scope, result.Tokens)
+		}
+	}
+}
+
+func TestPHPFileGrammar(t *testing.T) {
+	if info, ok := InfoForID("php"); !ok || info.ScopeName != "source.php" {
+		t.Fatalf("InfoForID(php) = %#v, found=%t; code fences need the PHP-only grammar", info, ok)
+	}
+	info, ok := InfoForFilename("index.php")
+	if !ok || info.ScopeName != "text.html.php" || info.DisplayName != "PHP" {
+		t.Fatalf("InfoForFilename(index.php) = %#v, found=%t", info, ok)
+	}
+	registry := textmate.NewRegistry(textmate.RegistryOptions{LoadGrammar: Load, HasGrammar: Has})
+	defer registry.Dispose()
+	grammar, err := registry.LoadGrammar(info.ScopeName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := textmate.InitialState
+	for _, tc := range []struct {
+		line, scope string
+	}{
+		{"<?php", "punctuation.section.embedded.begin.php"},
+		{"$total = count($items);", "variable.other.php"},
+		{"?>", "punctuation.section.embedded.end.php"},
+		{`<div class="card">`, "entity.other.attribute-name.html"},
+		{"<style>", "meta.tag.metadata.style.start.html"},
+		{"  .card { color: red; }", "entity.other.attribute-name.class.css"},
+		{"</style>", "meta.tag.metadata.style.end.html"},
+		{"<script>", "meta.tag.metadata.script.start.html"},
+		{"  const total = 1;", "storage.type.js"},
+		{"</script>", "meta.tag.metadata.script.end.html"},
+		{"<p><?= $total ?></p>", "meta.embedded.line.php"},
+		{"<?php if ($total): ?>", "keyword.control.if.php"},
+		{"  <span>yes</span>", "meta.tag.inline.span.start.html"},
+		{"<?php endif; ?>", "keyword.control.endif.php"},
+	} {
+		result := grammar.TokenizeLine(tc.line, state)
+		state = result.RuleStack
 		found := false
 		for _, token := range result.Tokens {
 			if slices.Contains(token.Scopes, tc.scope) {
