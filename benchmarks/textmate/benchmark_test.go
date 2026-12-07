@@ -63,6 +63,11 @@ func TestCorpusManifest(t *testing.T) {
 func BenchmarkWarmLineByLine(b *testing.B) {
 	for _, test := range loadCorpus(b) {
 		b.Run(test.Name, func(b *testing.B) {
+			// compare-go-refs.mjs runs this corpus against a base checkout,
+			// which may predate a grammar the corpus now uses.
+			if !grammars.Has(test.ScopeName) {
+				b.Skipf("grammar %s is not embedded", test.ScopeName)
+			}
 			lines := loadRepeatedLines(b, test)
 			registry := textmate.NewRegistry(textmate.RegistryOptions{LoadGrammar: grammars.Load})
 			b.Cleanup(registry.Dispose)

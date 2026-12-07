@@ -101,18 +101,25 @@ try {
   }
 
   for (const test of cases) {
-    if (!base[test.name] || !head[test.name]) throw new Error(`missing benchmark result for ${test.name}`);
+    if (!head[test.name]) throw new Error(`missing benchmark result for ${test.name}`);
   }
+  // The base skips a case whose grammar it does not embed yet.
+  const compared = cases.filter((test) => base[test.name]);
+  const added = cases.filter((test) => !base[test.name]);
+  if (compared.length === 0) throw new Error('the base produced no benchmark results');
 
   const baseLabel = short(process.env.BASE_SHA, 'base');
   const headLabel = short(process.env.HEAD_SHA, 'PR');
-  const ratios = cases.map((test) => head[test.name].nsPerLine / base[test.name].nsPerLine);
+  const ratios = compared.map((test) => head[test.name].nsPerLine / base[test.name].nsPerLine);
   const geometricChange = (Math.exp(ratios.reduce((sum, ratio) => sum + Math.log(ratio), 0) / ratios.length) - 1) * 100;
+  const scope = added.length === 0
+    ? `All ${cases.length} core + extended cases`
+    : `${compared.length} of ${cases.length} core + extended cases (${added.map((test) => test.name).join(', ')}: no grammar in the base)`;
   const lines = [
     marker,
     '## TextMate Go performance',
     '',
-    `All ${cases.length} core + extended cases, comparing \`${baseLabel}\` with \`${headLabel}\` on the same runner. ` +
+    `${scope}, comparing \`${baseLabel}\` with \`${headLabel}\` on the same runner. ` +
       `Values are the fastest of ${count} alternating passes at ${benchTime} per case.`,
     '',
     `Geometric-mean time change: **${geometricChange >= 0 ? '+' : ''}${geometricChange.toFixed(1)}%**.`,
@@ -123,10 +130,16 @@ try {
     '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
   ];
   for (const test of cases) {
-    const before = base[test.name];
     const after = head[test.name];
-    const baseAllocs = before.allocsPerOp / test.lines;
     const headAllocs = after.allocsPerOp / test.lines;
+    const before = base[test.name];
+    if (!before) {
+      lines.push(
+        `| ${test.name} | — | ${(after.nsPerLine / 1000).toFixed(1)} | new | — | ${headAllocs.toFixed(1)} | new |`,
+      );
+      continue;
+    }
+    const baseAllocs = before.allocsPerOp / test.lines;
     lines.push(
       `| ${test.name} | ${(before.nsPerLine / 1000).toFixed(1)} | ${(after.nsPerLine / 1000).toFixed(1)} | ` +
       `${percent(after.nsPerLine, before.nsPerLine)} | ${baseAllocs.toFixed(1)} | ${headAllocs.toFixed(1)} | ` +
