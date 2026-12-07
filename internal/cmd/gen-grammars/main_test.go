@@ -467,3 +467,125 @@ func TestLicenseReviewRejectsConflictsAndStaleEntries(t *testing.T) {
 		})
 	}
 }
+
+func writeSupplemental(t *testing.T, manifest string, grammars map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for id, contents := range grammars {
+		mustWrite(t, filepath.Join(dir, id+".json"), []byte(contents))
+	}
+	path := filepath.Join(dir, "manifest.json")
+	mustWrite(t, path, []byte(manifest))
+	return path
+}
+
+func TestSupplementalGrammarOverridesFileTypes(t *testing.T) {
+	checkout, revision := makeSourceCheckout(t, []fixtureGrammar{
+		{id: "page", scope: "source.page", license: "MIT", fileTypes: []string{"page", "pg"}},
+	})
+	supplemental := writeSupplemental(t, `[{
+		"id": "page-html", "displayName": "Page", "fileTypes": ["page", "pg"],
+		"license": "MIT", "source": "https://example.invalid/page-html", "sha": "abc123",
+		"notice": "Vendored notice text."
+	}]`, map[string]string{
+		"page-html": "{\n  \"scopeName\": \"text.html.page\",\n  \"patterns\": []\n}\n",
+	})
+	out := t.TempDir()
+	if err := generate(generatorConfig{
+		source: checkout, revision: revision, selection: writeSelection(t, "page\n"),
+		supplemental: supplemental, out: out,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(out, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.Join(strings.Fields(string(data)), " ")
+	}
+	for name, wants := range map[string][]string{
+		"generated.go": {
+			`"page": "text.html.page"`,
+			`"pg": "text.html.page"`,
+			`"text.html.page": "data/page-html.json.gz"`,
+			`"page": 0`,
+		},
+		"NOTICE":      {"fixture notice", "## page-html (MIT)", "Vendored notice text."},
+		"SOURCE":      {"Grammars: 2", "Supplemental: page-html https://example.invalid/page-html"},
+		"MANIFEST.md": {"| `page-html` | `text.html.page` | MIT |"},
+	} {
+		contents := read(name)
+		for _, want := range wants {
+			if !strings.Contains(contents, want) {
+				t.Errorf("%s does not contain %q\n%s", name, want, contents)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(out, "data", "page-html.json.gz")); err != nil {
+		t.Fatalf("supplemental asset: %v", err)
+	}
+}
+
+func TestSupplementalGrammarRejections(t *testing.T) {
+	entry := func(id, license string) string {
+		return fmt.Sprintf(`{"id": %q, "displayName": "D", "license": %q, "source": "s", "sha": "x", "notice": "n"}`, id, license)
+	}
+	for _, test := range []struct {
+		name     string
+		manifest string
+		grammars map[string]string
+		want     string
+	}{
+		{
+			name:     "incomplete",
+			manifest: `[{"id": "extra", "license": "MIT"}]`,
+			want:     "must set displayName, license, source, sha, and notice",
+		},
+		{
+			name:     "invalid ID",
+			manifest: "[" + entry("../extra", "MIT") + "]",
+			want:     `invalid supplemental grammar ID "../extra"`,
+		},
+		{
+			name:     "duplicate ID",
+			manifest: "[" + entry("good", "MIT") + "]",
+			grammars: map[string]string{"good": `{"scopeName": "text.good"}`},
+			want:     `supplemental grammar "good" duplicates a selected grammar ID`,
+		},
+		{
+			name:     "duplicate scope",
+			manifest: "[" + entry("extra", "MIT") + "]",
+			grammars: map[string]string{"extra": `{"scopeName": "source.good"}`},
+			want:     `share scopeName "source.good"`,
+		},
+		{
+			name:     "unreviewed license",
+			manifest: "[" + entry("extra", "GPL-3.0") + "]",
+			grammars: map[string]string{"extra": `{"scopeName": "text.extra"}`},
+			want:     `unreviewed license "GPL-3.0"`,
+		},
+		{
+			name:     "missing grammar file",
+			manifest: "[" + entry("extra", "MIT") + "]",
+			want:     `read supplemental grammar "extra"`,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			checkout, revision := makeSourceCheckout(t, []fixtureGrammar{
+				{id: "good", scope: "source.good", license: "MIT"},
+			})
+			out := filepath.Join(t.TempDir(), "not-created")
+			err := generate(generatorConfig{
+				source: checkout, revision: revision, selection: writeSelection(t, "good\n"),
+				supplemental: writeSupplemental(t, test.manifest, test.grammars), out: out,
+			})
+			if err == nil || !strings.Contains(err.Error(), test.want) {
+				t.Fatalf("generate error = %v, want substring %q", err, test.want)
+			}
+			if _, statErr := os.Stat(out); !os.IsNotExist(statErr) {
+				t.Fatalf("rejected generation created output directory: %v", statErr)
+			}
+		})
+	}
+}

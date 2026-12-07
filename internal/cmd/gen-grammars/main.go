@@ -35,6 +35,9 @@ type grammarMetadata struct {
 	SHA         string
 	RawBytes    int64
 	GzipBytes   int64
+	// Supplemental grammars exist to replace a tm-grammars mapping, so their
+	// file types outrank every generated candidate.
+	Supplemental bool
 }
 
 type sourceMetadata struct {
@@ -53,12 +56,13 @@ type preparedGrammar struct {
 }
 
 type generationPlan struct {
-	revision  string
-	selection string
-	grammars  []preparedGrammar
-	notice    []byte
-	license   []byte
-	reviewed  []licenseReview
+	revision     string
+	selection    string
+	grammars     []preparedGrammar
+	notice       []byte
+	license      []byte
+	reviewed     []licenseReview
+	supplemental []supplementalGrammar
 }
 
 type generatorConfig struct {
@@ -66,7 +70,24 @@ type generatorConfig struct {
 	revision       string
 	selection      string
 	licenseReviews string
+	supplemental   string
 	out            string
+}
+
+// supplementalGrammar is a grammar vendored in this repository because the
+// source package has no equivalent, such as VS Code's file-level PHP grammar.
+// The grammar is read from <id>.json beside the manifest; Notice is the
+// license text reproduced in NOTICE.
+type supplementalGrammar struct {
+	ID          string   `json:"id"`
+	DisplayName string   `json:"displayName"`
+	FileTypes   []string `json:"fileTypes"`
+	License     string   `json:"license"`
+	Source      string   `json:"source"`
+	SHA         string   `json:"sha"`
+	Notice      string   `json:"notice"`
+
+	path string
 }
 
 // licenseReview records a license established by hand for a grammar whose
@@ -89,6 +110,7 @@ func main() {
 	revision := flag.String("revision", "", "required source Git revision")
 	selection := flag.String("selection", "", "newline-delimited grammar IDs, or 'all'")
 	licenseReviews := flag.String("license-reviews", "", "JSON file of hand-reviewed licenses")
+	supplemental := flag.String("supplemental", "", "JSON manifest of grammars vendored outside the source checkout")
 	out := flag.String("out", ".", "output package directory")
 	flag.Parse()
 	if *source == "" || *revision == "" || *selection == "" {
@@ -96,7 +118,7 @@ func main() {
 	}
 	if err := generate(generatorConfig{
 		source: *source, revision: *revision, selection: *selection,
-		licenseReviews: *licenseReviews, out: *out,
+		licenseReviews: *licenseReviews, supplemental: *supplemental, out: *out,
 	}); err != nil {
 		fatalf("%v", err)
 	}
@@ -114,7 +136,11 @@ func generate(config generatorConfig) error {
 	if err != nil {
 		return err
 	}
-	plan, err := prepareGeneration(root, config.revision, config.selection, reviews)
+	extras, err := readSupplementalGrammars(config.supplemental)
+	if err != nil {
+		return err
+	}
+	plan, err := prepareGeneration(root, config.revision, config.selection, reviews, extras)
 	if err != nil {
 		return err
 	}
@@ -127,7 +153,7 @@ func generate(config generatorConfig) error {
 
 var grammarIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
-func prepareGeneration(root, revision, selection string, reviews map[string]licenseReview) (*generationPlan, error) {
+func prepareGeneration(root, revision, selection string, reviews map[string]licenseReview, extras []supplementalGrammar) (*generationPlan, error) {
 	grammarDir := filepath.Join(root, "packages", "tm-grammars", "grammars")
 	ids, err := selectedIDs(grammarDir, selection)
 	if err != nil {
@@ -217,6 +243,52 @@ func prepareGeneration(root, revision, selection string, reviews map[string]lice
 		})
 	}
 
+	seenIDs := make(map[string]bool, len(plan.grammars))
+	for _, grammar := range plan.grammars {
+		seenIDs[grammar.metadata.ID] = true
+	}
+	for _, extra := range extras {
+		if seenIDs[extra.ID] {
+			return nil, fmt.Errorf("supplemental grammar %q duplicates a selected grammar ID", extra.ID)
+		}
+		seenIDs[extra.ID] = true
+		if !permissiveLicense(extra.License) {
+			return nil, fmt.Errorf("supplemental grammar %q has unreviewed license %q", extra.ID, extra.License)
+		}
+		data, err := os.ReadFile(extra.path)
+		if err != nil {
+			return nil, fmt.Errorf("read supplemental grammar %q: %w", extra.ID, err)
+		}
+		var raw rawMetadata
+		if err := json.Unmarshal(data, &raw); err != nil {
+			return nil, fmt.Errorf("parse supplemental grammar %q: %w", extra.ID, err)
+		}
+		if raw.ScopeName == "" {
+			return nil, fmt.Errorf("supplemental grammar %q has no scopeName", extra.ID)
+		}
+		if previous, exists := seenScopes[raw.ScopeName]; exists {
+			return nil, fmt.Errorf("grammars %q and %q share scopeName %q", previous, extra.ID, raw.ScopeName)
+		}
+		seenScopes[raw.ScopeName] = extra.ID
+
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, data); err != nil {
+			return nil, fmt.Errorf("compact supplemental grammar %q: %w", extra.ID, err)
+		}
+		compact.WriteByte('\n')
+		plan.grammars = append(plan.grammars, preparedGrammar{
+			contents: compact.Bytes(),
+			metadata: grammarMetadata{
+				ID: extra.ID, DisplayName: extra.DisplayName,
+				ScopeName: raw.ScopeName, FileTypes: extra.FileTypes,
+				Asset:   filepath.ToSlash(filepath.Join("data", extra.ID+".json.gz")),
+				License: extra.License, Source: extra.Source, SHA: extra.SHA,
+				RawBytes: int64(compact.Len()), Supplemental: true,
+			},
+		})
+		plan.supplemental = append(plan.supplemental, extra)
+	}
+
 	if len(plan.reviewed) != len(reviews) {
 		used := make(map[string]bool, len(plan.reviewed))
 		for _, review := range plan.reviewed {
@@ -234,6 +306,7 @@ func prepareGeneration(root, revision, selection string, reviews map[string]lice
 		return nil, fmt.Errorf("read source NOTICE: %w", err)
 	}
 	plan.notice = appendReviewedNotices(plan.notice, plan.reviewed)
+	plan.notice = appendSupplementalNotices(plan.notice, plan.supplemental)
 	plan.license, err = os.ReadFile(filepath.Join(root, "packages", "tm-grammars", "LICENSE"))
 	if err != nil {
 		return nil, fmt.Errorf("read source LICENSE: %w", err)
@@ -348,6 +421,45 @@ func readLicenseReviews(path string) (map[string]licenseReview, error) {
 		reviews[review.ID] = review
 	}
 	return reviews, nil
+}
+
+func readSupplementalGrammars(path string) ([]supplementalGrammar, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read supplemental manifest: %w", err)
+	}
+	var list []supplementalGrammar
+	if err := json.Unmarshal(data, &list); err != nil {
+		return nil, fmt.Errorf("parse supplemental manifest: %w", err)
+	}
+	dir := filepath.Dir(path)
+	for index := range list {
+		grammar := &list[index]
+		if !grammarIDPattern.MatchString(grammar.ID) {
+			return nil, fmt.Errorf("invalid supplemental grammar ID %q", grammar.ID)
+		}
+		if grammar.DisplayName == "" || grammar.License == "" || grammar.Source == "" || grammar.SHA == "" || grammar.Notice == "" {
+			return nil, fmt.Errorf("supplemental grammar %q must set displayName, license, source, sha, and notice", grammar.ID)
+		}
+		grammar.path = filepath.Join(dir, grammar.ID+".json")
+	}
+	return list, nil
+}
+
+func appendSupplementalNotices(notice []byte, grammars []supplementalGrammar) []byte {
+	if len(grammars) == 0 {
+		return notice
+	}
+	var buffer bytes.Buffer
+	buffer.Write(bytes.TrimRight(notice, "\n"))
+	buffer.WriteString("\n\n---\n\nThe following grammars are not in the upstream package and are vendored in\nthis repository from the sources below.\n")
+	for _, grammar := range grammars {
+		fmt.Fprintf(&buffer, "\n## %s (%s)\n\nSource: %s\n\n%s\n", grammar.ID, grammar.License, grammar.Source, strings.TrimSpace(grammar.Notice))
+	}
+	return buffer.Bytes()
 }
 
 func appendReviewedNotices(notice []byte, reviews []licenseReview) []byte {
@@ -471,7 +583,7 @@ func stageAndInstall(outDir string, plan *generationPlan) error {
 	if err := os.WriteFile(filepath.Join(stageDir, "LICENSE"), plan.license, 0o644); err != nil {
 		return fmt.Errorf("stage LICENSE: %w", err)
 	}
-	if err := writeSource(filepath.Join(stageDir, "SOURCE"), plan.revision, plan.selection, grammars); err != nil {
+	if err := writeSource(filepath.Join(stageDir, "SOURCE"), plan.revision, plan.selection, grammars, plan.supplemental); err != nil {
 		return fmt.Errorf("stage SOURCE: %w", err)
 	}
 	if err := writeManifest(filepath.Join(stageDir, "MANIFEST.md"), grammars); err != nil {
@@ -634,7 +746,9 @@ func writeGeneratedGo(path, revision string, grammars []grammarMetadata) error {
 				continue
 			}
 			priority := 10
-			if key == grammar.ID {
+			if grammar.Supplemental {
+				priority = 100
+			} else if key == grammar.ID {
 				priority = 30
 			}
 			addCandidate(extensions, key, grammar.ScopeName, priority)
@@ -823,13 +937,16 @@ func writeCandidateMap(buffer *bytes.Buffer, name string, values map[string]cand
 	fmt.Fprintln(buffer, "}")
 }
 
-func writeSource(path, revision, selection string, grammars []grammarMetadata) error {
+func writeSource(path, revision, selection string, grammars []grammarMetadata, supplemental []supplementalGrammar) error {
 	var rawBytes, gzipBytes int64
 	for _, grammar := range grammars {
 		rawBytes += grammar.RawBytes
 		gzipBytes += grammar.GzipBytes
 	}
 	contents := fmt.Sprintf("Source: https://github.com/shikijs/textmate-grammars-themes\nRevision: %s\nSelection: %s\nGrammars: %d\nCompacted JSON bytes: %d\nIndividually gzip-compressed bytes: %d\n", revision, filepath.Base(selection), len(grammars), rawBytes, gzipBytes)
+	for _, grammar := range supplemental {
+		contents += fmt.Sprintf("Supplemental: %s %s\n", grammar.ID, grammar.Source)
+	}
 	return os.WriteFile(path, []byte(contents), 0o644)
 }
 

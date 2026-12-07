@@ -127,3 +127,4 @@
 | `xml` | `text.xml` | MIT | [xml](https://github.com/microsoft/vscode/blob/10a1d2a50a2882f5ae85bdb51eb04d3064fb9de9/extensions/xml/syntaxes/xml.tmLanguage.json) (`10a1d2a50a2882f5ae85bdb51eb04d3064fb9de9`) |
 | `yaml` | `source.yaml` | MIT | [yaml](https://github.com/textmate/yaml.tmbundle/blob/e54ceae3b719506dba7e481a77cea4a8b576ae46/Syntaxes/YAML.tmLanguage) (`e54ceae3b719506dba7e481a77cea4a8b576ae46`) |
 | `zig` | `source.zig` | MIT | [zig](https://github.com/ziglang/vscode-zig/blob/9c7bb7631f3af99331475b633aaf5b70345c6713/syntaxes/zig.tmLanguage.json) (`9c7bb7631f3af99331475b633aaf5b70345c6713`) |
+| `php-html` | `text.html.php` | MIT | [php-html](https://github.com/microsoft/vscode/blob/af600487b1e94374d9f48f57cbf2cad24656b07f/extensions/php/syntaxes/html.tmLanguage.json) (`af600487b1e94374d9f48f57cbf2cad24656b07f`) |

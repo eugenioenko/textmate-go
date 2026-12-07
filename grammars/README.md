@@ -1,6 +1,6 @@
 # Embedded grammars
 
-This package embeds 124 TextMate grammar roots plus the small MIT
+This package embeds 125 TextMate grammar roots plus the small MIT
 `html-derivative` support grammar required for Markdown inline HTML, all as
 individually compressed JSON assets. `Load` decompresses and parses a grammar
 only on first use, then caches the result. `ForFilename` maps conventional
@@ -10,6 +10,16 @@ Git commit messages use the dedicated `git-commit` grammar (`text.git-commit`).
 `COMMIT_EDITMSG` and `MERGE_MSG` resolve by filename; the grammar handles Git
 comments and file statuses and includes the bundled `source.diff` grammar for
 verbose commit diffs.
+
+PHP files (`.php`, `.php4`, `.php5`, `.phtml`, `.ctp`) use `php-html`
+(`text.html.php`), VS Code's file-level PHP grammar: HTML with embedded CSS and
+JavaScript, and `source.php` between `<?php` and `?>`. The source package ships
+only `source.php`, which treats a whole file as PHP, so `php-html` is vendored
+in `supplemental/` and listed in `supplemental/manifest.json`, with its source
+commit and license text. The generator reads it with `-supplemental`; a
+supplemental grammar's file types take precedence over every generated mapping.
+The `php` language ID still resolves to `source.php`, so Markdown code
+fences and other embedders keep the PHP-only grammar.
 
 `Infos` exposes the pinned catalog metadata for the embedded set: each
 grammar's canonical language ID, display name, scope, aliases, and declared
@@ -58,7 +68,7 @@ current curated totals.
 
 | Pinned set | Grammars | Compacted JSON | Per-file gzip | Stripped probe binary |
 | --- | ---: | ---: | ---: | ---: |
-| Curated | 125 | 3,861,204 B | 588,052 B | 3,010,708 B |
+| Curated | 126 | 3,862,955 B | 588,718 B | 3,010,708 B |
 | Original 40 | 41 | 2,485,124 B | 331,365 B | 2,740,372 B |
 | All | 260 | 7,654,872 B | 1,318,324 B | 3,752,084 B |
 
