@@ -15,7 +15,7 @@
     { "name": "Ruby_2000", "group": "core", "filename": "ledger.rb", "fixture": "benchmarks/corpus/ledger.rb", "lines": 2000, "scopeName": "source.ruby" },
     { "name": "Shell_2000", "group": "core", "filename": "deploy.sh", "fixture": "benchmarks/corpus/deploy.sh", "lines": 2000, "scopeName": "source.shell" },
     { "name": "CSharp_2000", "group": "extended", "filename": "service.cs", "fixture": "benchmarks/corpus/service.cs", "lines": 2000, "scopeName": "source.cs" },
-    { "name": "PHP_2000", "group": "extended", "filename": "page.php", "fixture": "benchmarks/corpus/page.php", "lines": 2000, "scopeName": "source.php" },
+    { "name": "PHP_2000", "group": "extended", "filename": "page.php", "fixture": "benchmarks/corpus/page.php", "lines": 2000, "scopeName": "text.html.php" },
     { "name": "SQL_2000", "group": "extended", "filename": "query.sql", "fixture": "benchmarks/corpus/query.sql", "lines": 2000, "scopeName": "source.sql" },
     { "name": "YAML_2000", "group": "extended", "filename": "config.yaml", "fixture": "benchmarks/corpus/config.yaml", "lines": 2000, "scopeName": "source.yaml" },
     { "name": "Haskell_2000", "group": "extended", "filename": "module.hs", "fixture": "benchmarks/corpus/module.hs", "lines": 2000, "scopeName": "source.haskell" },
