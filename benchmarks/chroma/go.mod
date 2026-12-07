@@ -9,7 +9,7 @@ require (
 
 require (
 	github.com/dlclark/regexp2 v1.12.0 // indirect
-	github.com/eugenioenko/regexp2/v2 v2.8.3 // indirect
+	github.com/eugenioenko/regexp2/v2 v2.8.4 // indirect
 )
 
 replace github.com/eugenioenko/textmate-go => ../..
