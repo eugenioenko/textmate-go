@@ -128,3 +128,46 @@ graph and has two benchmarks:
 cd benchmarks/chroma
 go test -run '^$' -bench '^BenchmarkWarm' -benchmem -count=5
 ```
+
+## All-language highlight timings
+
+Generate a Markdown table with three user-visible timings for every embedded
+language (including support grammars):
+
+```sh
+TEXTMATE_TIMINGS_OUTPUT=/tmp/highlight-timings.md \
+  go test ./grammars -run '^TestHighlightTimings$' -count=1 -timeout=30m -v
+```
+
+Run from the repository root. This requires the `tm-grammars` checkout pinned by
+`grammars.SourceRevision`, at `../tm-grammars`, for upstream conformance fixtures.
+Alternatively set `TM_GRAMMARS_DIR` to the **absolute** path of its
+`packages/tm-grammars` directory. The generator verifies the checkout revision.
+Run the test alone: it resets the package grammar cache between measurements.
+Normal test runs skip it.
+
+The columns are median milliseconds over five fresh runs:
+
+- **Initial grammar load:** create a registry and load the root grammar with an
+  empty embedded-grammar cache and lazy external includes enabled.
+- **First highlight:** tokenize 1,000 lines, including any deferred grammar
+  loading and regex compilation triggered by that text.
+- **Repeat highlight:** immediately tokenize the same 1,000 lines again, with
+  document state reset and grammar/regex caches retained.
+
+Each document cycles the first available conformance fixture for its language,
+then truncates to exactly 1,000 lines. HTML derivative uses the HTML fixture;
+PHP source uses the upstream PHP sample with PHP boundary tags removed. State
+is carried across every line, including repeated fixture boundaries. These are
+synthetic inputs, not representative average files: repetition can affect
+syntax state and cache reuse, and equal line counts do not imply equal byte
+counts or complexity. The report includes fixture paths and expanded byte sizes
+in a collapsed appendix. Source-file size principally affects highlighting;
+syntax encountered also determines deferred setup costs.
+
+Input preparation, file reads, explicit GC before each fresh run, and Go build
+time are excluded. Rendering and incremental editing are not measured. Natural
+GC during the timed work is included. Stopped tokenization, regex compilation
+failures, matching errors, and timeouts fail the run; existing unsupported-regex
+fallbacks are disclosed in the report. Use the same machine and fixtures when
+comparing revisions, and avoid other CPU-intensive work during measurement.
