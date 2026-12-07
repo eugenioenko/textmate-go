@@ -4,4 +4,4 @@ Selection: curated.txt
 Grammars: 126
 Compacted JSON bytes: 3862955
 Individually gzip-compressed bytes: 588718
-Supplemental: php-html https://github.com/microsoft/vscode/blob/af600487b1e94374d9f48f57cbf2cad24656b07f/extensions/php/syntaxes/html.tmLanguage.json
+Supplemental: php https://github.com/microsoft/vscode/blob/af600487b1e94374d9f48f57cbf2cad24656b07f/extensions/php/syntaxes/html.tmLanguage.json

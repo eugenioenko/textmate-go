@@ -589,3 +589,35 @@ func TestSupplementalGrammarRejections(t *testing.T) {
 		})
 	}
 }
+
+func TestCatalogOverrideRenamesSourceGrammar(t *testing.T) {
+	checkout, revision := makeSourceCheckout(t, []fixtureGrammar{
+		{id: "php", scope: "source.php", license: "MIT"},
+	})
+	supplemental := writeSupplemental(t, `[{
+		"id": "php", "displayName": "PHP", "fileTypes": ["php"],
+		"license": "MIT", "source": "https://example.invalid/php", "sha": "abc123", "notice": "n"
+	}]`, map[string]string{"php": `{"scopeName": "text.html.php"}`})
+	out := t.TempDir()
+	if err := generate(generatorConfig{
+		source: checkout, revision: revision, selection: writeSelection(t, "php\n"),
+		supplemental: supplemental, out: out,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(out, "generated.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	generated := strings.Join(strings.Fields(string(data)), " ")
+	for _, want := range []string{
+		`ID: "php-source", DisplayName: "PHP Source", ScopeName: "source.php"`,
+		`"source.php": "data/php-source.json.gz"`,
+		`"text.html.php": "data/php.json.gz"`,
+		`"php": "text.html.php"`,
+	} {
+		if !strings.Contains(generated, want) {
+			t.Errorf("generated.go does not contain %q\n%s", want, generated)
+		}
+	}
+}

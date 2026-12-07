@@ -153,6 +153,18 @@ func generate(config generatorConfig) error {
 
 var grammarIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]*$`)
 
+type catalogOverride struct {
+	ID          string
+	DisplayName string
+}
+
+// catalogOverrides change how a source grammar appears in the embedded
+// catalog. PHP's own ID goes to the vendored file-level grammar, as in VS Code.
+var catalogOverrides = map[string]catalogOverride{
+	"git-commit": {DisplayName: "Git Commit"},
+	"php":        {ID: "php-source", DisplayName: "PHP Source"},
+}
+
 func prepareGeneration(root, revision, selection string, reviews map[string]licenseReview, extras []supplementalGrammar) (*generationPlan, error) {
 	grammarDir := filepath.Join(root, "packages", "tm-grammars", "grammars")
 	ids, err := selectedIDs(grammarDir, selection)
@@ -183,8 +195,14 @@ func prepareGeneration(root, revision, selection string, reviews map[string]lice
 		if source.DisplayName == "" {
 			return nil, fmt.Errorf("grammar %q metadata has no displayName", id)
 		}
-		if id == "git-commit" {
-			source.DisplayName = "Git Commit"
+		catalogID := id
+		if override, ok := catalogOverrides[id]; ok {
+			if override.ID != "" {
+				catalogID = override.ID
+			}
+			if override.DisplayName != "" {
+				source.DisplayName = override.DisplayName
+			}
 		}
 		if review, ok := reviews[id]; ok {
 			if source.License != "" && source.License != "NOASSERTION" {
@@ -231,11 +249,11 @@ func prepareGeneration(root, revision, selection string, reviews map[string]lice
 			return nil, fmt.Errorf("compact grammar %q: %w", id, err)
 		}
 		compact.WriteByte('\n')
-		asset := filepath.ToSlash(filepath.Join("data", id+".json.gz"))
+		asset := filepath.ToSlash(filepath.Join("data", catalogID+".json.gz"))
 		plan.grammars = append(plan.grammars, preparedGrammar{
 			contents: compact.Bytes(),
 			metadata: grammarMetadata{
-				ID: id, DisplayName: source.DisplayName,
+				ID: catalogID, DisplayName: source.DisplayName,
 				ScopeName: raw.ScopeName, FileTypes: raw.FileTypes,
 				Asset: asset, Aliases: source.Aliases, License: source.License,
 				Source: source.Source, SHA: source.SHA, RawBytes: int64(compact.Len()),

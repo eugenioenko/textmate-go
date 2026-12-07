@@ -177,12 +177,15 @@ func TestGitCommitGrammar(t *testing.T) {
 }
 
 func TestPHPFileGrammar(t *testing.T) {
-	if info, ok := InfoForID("php"); !ok || info.ScopeName != "source.php" {
-		t.Fatalf("InfoForID(php) = %#v, found=%t; code fences need the PHP-only grammar", info, ok)
-	}
 	info, ok := InfoForFilename("index.php")
-	if !ok || info.ScopeName != "text.html.php" || info.DisplayName != "PHP" {
+	if !ok || info.ID != "php" || info.ScopeName != "text.html.php" || info.DisplayName != "PHP" {
 		t.Fatalf("InfoForFilename(index.php) = %#v, found=%t", info, ok)
+	}
+	if byID, ok := InfoForID("php"); !ok || byID.ScopeName != "text.html.php" {
+		t.Fatalf("InfoForID(php) = %#v, found=%t", byID, ok)
+	}
+	if source, ok := InfoForID("php-source"); !ok || source.ScopeName != "source.php" || source.DisplayName != "PHP Source" {
+		t.Fatalf("InfoForID(php-source) = %#v, found=%t", source, ok)
 	}
 	registry := textmate.NewRegistry(textmate.RegistryOptions{LoadGrammar: Load, HasGrammar: Has})
 	defer registry.Dispose()
