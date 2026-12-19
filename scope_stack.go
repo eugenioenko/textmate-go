@@ -26,14 +26,17 @@ func (id ScopeStackID) IsZero() bool {
 // ScopeStack values are owned by the library and must not be modified. Its
 // accessors are safe to call concurrently.
 type ScopeStack struct {
-	id    ScopeStackID
+	id   ScopeStackID
+	path *scopeStack
+	// names is only eagerly populated for shallow paths for internal
+	// compatibility. Accessors read path so deep stacks stay lazy.
 	names []string
 
 	// category stores TokenCategory+1; zero means it has not been computed.
 	category atomic.Uint32
 
-	// compatibilityNames backs Token.Scopes. It is deliberately separate from
-	// names so mutation through that legacy field cannot corrupt the interner.
+	// compatibilityNames backs Token.Scopes when materialized. It is separate
+	// from names so mutation through that legacy field cannot corrupt internals.
 	compatibilityNames []string
 }
 
@@ -51,15 +54,31 @@ func (s *ScopeStack) Len() int {
 	if s == nil {
 		return 0
 	}
+	if s.path != nil {
+		return s.path.depth
+	}
 	return len(s.names)
 }
 
 // At returns the scope name at index and whether index is in range.
 func (s *ScopeStack) At(index int) (string, bool) {
-	if s == nil || index < 0 || index >= len(s.names) {
+	if s == nil {
 		return "", false
 	}
-	return s.names[index], true
+	if s.path == nil {
+		if index < 0 || index >= len(s.names) {
+			return "", false
+		}
+		return s.names[index], true
+	}
+	if index < 0 || index >= s.path.depth {
+		return "", false
+	}
+	node := s.path
+	for skip := s.path.depth - 1 - index; skip > 0; skip-- {
+		node = node.parent
+	}
+	return node.scopeName, true
 }
 
 // Names returns a fresh copy of the scope names, ordered outermost first.
@@ -67,7 +86,10 @@ func (s *ScopeStack) Names() []string {
 	if s == nil {
 		return nil
 	}
-	return append([]string(nil), s.names...)
+	if s.path == nil {
+		return append([]string(nil), s.names...)
+	}
+	return scopePathNames(s.path)
 }
 
 // Range calls yield for each scope name, ordered outermost first. Iteration
@@ -76,11 +98,25 @@ func (s *ScopeStack) Range(yield func(string) bool) {
 	if s == nil || yield == nil {
 		return
 	}
-	for _, name := range s.names {
-		if !yield(name) {
-			return
+	if s.path == nil {
+		for _, name := range s.names {
+			if !yield(name) {
+				return
+			}
 		}
+		return
 	}
+	rangeScopePath(s.path, yield)
+}
+
+func rangeScopePath(path *scopeStack, yield func(string) bool) bool {
+	if path == nil {
+		return true
+	}
+	if path.parent != nil && !rangeScopePath(path.parent, yield) {
+		return false
+	}
+	return yield(path.scopeName)
 }
 
 type scopeStackInterner struct {
@@ -120,6 +156,8 @@ func (i *scopeStackInterner) intern(scopes *attributedScopeStack) *ScopeStack {
 	return stack
 }
 
+const eagerScopeNameDepth = 32
+
 // internPathWithHash takes an explicit hash so collision handling can be
 // tested without depending on a naturally occurring 64-bit collision.
 func (i *scopeStackInterner) internPathWithHash(path *scopeStack, hash uint64) *ScopeStack {
@@ -130,47 +168,73 @@ func (i *scopeStackInterner) internPathWithHash(path *scopeStack, hash uint64) *
 		i.byHash = make(map[uint64][]*ScopeStack)
 	}
 	for _, candidate := range i.byHash[hash] {
-		if scopePathEqualsNames(path, candidate.names) {
+		if scopePathsEqual(path, candidate.path) {
 			return candidate
 		}
 	}
 
-	names := scopePathNames(path)
+	depth := 0
+	if path != nil {
+		depth = path.depth
+	}
+	var names, compatibilityNames []string
+	if depth <= eagerScopeNameDepth {
+		names = scopePathNames(path)
+		if depth > 0 {
+			compatibilityNames = append([]string(nil), names...)
+		}
+	} else {
+		names = nil
+	}
 	i.nextID++
 	stack := &ScopeStack{
 		id:                 ScopeStackID{owner: i.owner, index: i.nextID},
+		path:               path,
 		names:              names,
-		compatibilityNames: append([]string(nil), names...),
+		compatibilityNames: compatibilityNames,
 	}
 	i.byHash[hash] = append(i.byHash[hash], stack)
 	return stack
 }
 
-func hashScopePath(path *scopeStack) uint64 {
-	hash := hashOffset
-	for item := path; item != nil; item = item.parent {
-		// Walking innermost-first is sufficient for a bucket key and avoids
-		// materializing the outermost-first name slice on an interner hit.
-		hash = hashString(hash, item.scopeName)
+func (s *ScopeStack) materializeCompatibilityNames() []string {
+	if s == nil {
+		return nil
 	}
-	return hash
+	if s.compatibilityNames == nil {
+		s.compatibilityNames = s.Names()
+	}
+	return s.compatibilityNames
 }
 
-func scopePathEqualsNames(path *scopeStack, names []string) bool {
-	index := len(names) - 1
-	for item := path; item != nil; item = item.parent {
-		if index < 0 || names[index] != item.scopeName {
+func hashScopePath(path *scopeStack) uint64 {
+	if path == nil {
+		return hashOffset
+	}
+	return path.hash
+}
+
+func scopePathsEqual(a, b *scopeStack) bool {
+	if a == b {
+		return true
+	}
+	if a == nil || b == nil || a.depth != b.depth || a.hash != b.hash {
+		return false
+	}
+	for a != nil && b != nil {
+		if a.scopeName != b.scopeName {
 			return false
 		}
-		index--
+		a = a.parent
+		b = b.parent
 	}
-	return index == -1
+	return a == nil && b == nil
 }
 
 func scopePathNames(path *scopeStack) []string {
 	length := 0
-	for item := path; item != nil; item = item.parent {
-		length++
+	if path != nil {
+		length = path.depth
 	}
 	names := make([]string, length)
 	for item, index := path, length-1; item != nil; item, index = item.parent, index-1 {

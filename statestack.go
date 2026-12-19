@@ -9,17 +9,34 @@ import (
 type scopeStack struct {
 	parent    *scopeStack
 	scopeName string
+	hash      uint64
+	depth     int
+}
+
+func newScopeStack(parent *scopeStack, scopeName string) *scopeStack {
+	hash := hashOffset
+	depth := 0
+	if parent != nil {
+		hash = parent.hash
+		depth = parent.depth
+	}
+	return &scopeStack{
+		parent:    parent,
+		scopeName: scopeName,
+		hash:      hashString(hash, scopeName),
+		depth:     depth + 1,
+	}
 }
 
 func pushScopeStack(path *scopeStack, scopeNames []string) *scopeStack {
 	for _, name := range scopeNames {
-		path = &scopeStack{parent: path, scopeName: name}
+		path = newScopeStack(path, name)
 	}
 	return path
 }
 
 func (s *scopeStack) push(scopeName string) *scopeStack {
-	return &scopeStack{parent: s, scopeName: scopeName}
+	return newScopeStack(s, scopeName)
 }
 
 func (s *scopeStack) segments() []string {
@@ -96,7 +113,7 @@ func newAttributedScopeStack(
 }
 
 func newAttributedScopeRoot(scopeName string, tokenAttributes uint32) *attributedScopeStack {
-	return newAttributedScopeStack(nil, &scopeStack{scopeName: scopeName}, tokenAttributes)
+	return newAttributedScopeStack(nil, newScopeStack(nil, scopeName), tokenAttributes)
 }
 
 func attributedScopeStackFromExtension(
