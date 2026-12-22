@@ -399,7 +399,7 @@ func TestDegradedPatternsProduceDiagnosticsAndNeverMatch(t *testing.T) {
 		kind    DiagnosticKind
 	}{
 		{name: "compile error", pattern: `(`, kind: DiagnosticCompileError},
-		{name: "subroutine by number", pattern: `(a)\g<1>`, kind: DiagnosticUnsupportedSyntax},
+		{name: "subroutine to undefined group", pattern: `(a)\g<2>`, kind: DiagnosticUnsupportedSyntax},
 		{name: "duplicate named captures", pattern: `(?<n>a)(?<n>b)`, kind: DiagnosticUnsupportedSyntax},
 	}
 	for _, test := range tests {
