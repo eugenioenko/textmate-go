@@ -841,6 +841,14 @@ func translatePattern(source string) (string, error) {
 				index = next
 				continue
 			}
+			if points, next, ok := codePointList(runes, index); ok {
+				for _, point := range points {
+					lastAtom = len(out)
+					out = append(out, []rune(codePointEscape(point))...)
+				}
+				index = next
+				continue
+			}
 			translated, next, err := translateEscape(runes, index)
 			if err != nil {
 				return string(out), err
@@ -938,6 +946,12 @@ func translatePattern(source string) (string, error) {
 			}
 			out = append(out, []rune(interval)...)
 			index = end
+			if index < len(runes) && runes[index] == '?' && !strings.Contains(interval, ",") {
+				// Oniguruma never makes an exact count lazy: `x{n}?` is an
+				// optional `x{n}`.
+				out = groupWrap(out, lastAtom)
+				continue
+			}
 			if index < len(runes) && runes[index] == '+' {
 				out = repeatedWrap(out, lastAtom)
 				index++
@@ -1292,10 +1306,16 @@ func translateEscape(runes []rune, start int) (string, int, error) {
 	switch next {
 	case 'N':
 		return `[^\n]`, start + 2, nil
+	case 'O':
+		return `[\s\S]`, start + 2, nil
 	case 'h':
 		return `[0-9A-Fa-f]`, start + 2, nil
 	case 'H':
 		return `[^0-9A-Fa-f]`, start + 2, nil
+	case 'E', 'F', 'I', 'J', 'L', 'Q', 'T', 'U', 'V', 'i', 'j', 'l', 'm', 'q', '_':
+		// Oniguruma takes these as the literal rune. regexp2 rejects them, or
+		// starts a quoted run at \Q.
+		return string(next), start + 2, nil
 	case 'x':
 		if start+2 < len(runes) && runes[start+2] == '{' {
 			end := start + 3
@@ -1310,10 +1330,7 @@ func translateEscape(runes []rune, start int) (string, int, error) {
 			if !ok || value > unicode.MaxRune {
 				return "", end + 1, fmt.Errorf("invalid hexadecimal escape \\x{%s}", digits)
 			}
-			if value <= 0xffff {
-				return fmt.Sprintf(`\u%04X`, value), end + 1, nil
-			}
-			return fmt.Sprintf(`\x{%X}`, value), end + 1, nil
+			return codePointEscape(value), end + 1, nil
 		}
 	case 'p', 'P':
 		if start+2 < len(runes) && runes[start+2] == '{' {
@@ -1326,8 +1343,49 @@ func translateEscape(runes []rune, start int) (string, int, error) {
 			}
 			return translateProperty(string(runes[start+3:end]), next == 'P'), end + 1, nil
 		}
+		// Oniguruma has no single-letter property form: `\pL` is "pL".
+		return string(next), start + 2, nil
+	}
+	if next > unicode.MaxASCII {
+		return string(next), start + 2, nil
 	}
 	return string(runes[start : start+2]), start + 2, nil
+}
+
+func codePointEscape(value rune) string {
+	if value <= 0xffff {
+		return fmt.Sprintf(`\u%04X`, value)
+	}
+	return fmt.Sprintf(`\x{%X}`, value)
+}
+
+// codePointList parses Oniguruma's `\x{H H ...}`: two or more code points
+// separated by spaces or newlines.
+func codePointList(runes []rune, start int) ([]rune, int, bool) {
+	if start+3 >= len(runes) || runes[start+1] != 'x' || runes[start+2] != '{' {
+		return nil, start, false
+	}
+	end := start + 3
+	for end < len(runes) && runes[end] != '}' {
+		end++
+	}
+	isSeparator := func(r rune) bool { return r == ' ' || r == '\n' }
+	if end == len(runes) || isSeparator(runes[start+3]) {
+		return nil, start, false
+	}
+	fields := strings.FieldsFunc(string(runes[start+3:end]), isSeparator)
+	if len(fields) < 2 {
+		return nil, start, false
+	}
+	points := make([]rune, len(fields))
+	for i, field := range fields {
+		value, ok := parseHex(field)
+		if !ok || value > unicode.MaxRune {
+			return nil, start, false
+		}
+		points[i] = value
+	}
+	return points, end + 1, true
 }
 
 func parseHex(digits string) (rune, bool) {
@@ -1572,6 +1630,13 @@ func translateClass(source string) (string, error) {
 				index += 2
 				continue
 			}
+			if points, next, ok := codePointList(inner, index); ok {
+				for _, point := range points {
+					positive.WriteString(codePointEscape(point))
+				}
+				index = next
+				continue
+			}
 			switch inner[index+1] {
 			case 'A', 'G', 'Z', 'z':
 				positive.WriteRune(inner[index+1])
@@ -1676,7 +1741,11 @@ func translateClass(source string) (string, error) {
 func isClassIdentityEscape(value rune) bool {
 	switch value {
 	case '!', '"', '#', '$', '%', '&', '\'', '(', ')', '*', '+', ',', '.', '/',
-		':', ';', '<', '=', '>', '?', '@', '_', '`', '{', '|', '}', '~':
+		':', ';', '<', '=', '>', '?', '@', '_', '`', '{', '|', '}', '~',
+		// Letters and digits that are an operator only outside a class, or
+		// not at all: Oniguruma reads `[\R]` as "R".
+		'8', '9', 'B', 'E', 'F', 'I', 'J', 'K', 'L', 'N', 'O', 'Q', 'R', 'T', 'U', 'V', 'X', 'Y',
+		'g', 'i', 'j', 'k', 'l', 'm', 'q', 'y':
 		return true
 	default:
 		return false
