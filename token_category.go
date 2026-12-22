@@ -193,7 +193,17 @@ func (s *ScopeStack) Category() TokenCategory {
 	if cached := s.category.Load(); cached != 0 {
 		return TokenCategory(cached - 1)
 	}
-	category := ClassifyScopes(s.names)
+	category := TokenCategoryPlain
+	if s.path != nil {
+		for item := s.path; item != nil; item = item.parent {
+			if match := classifyScope(item.scopeName); match.matched {
+				category = match.category
+				break
+			}
+		}
+	} else {
+		category = ClassifyScopes(s.names)
+	}
 	s.category.CompareAndSwap(0, uint32(category)+1)
 	return category
 }

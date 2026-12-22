@@ -81,8 +81,11 @@ safe for concurrent reads. `Names` returns a defensive copy. `Len`, `At`, and
 `Range` inspect names without allocating.
 
 The legacy `Token.Scopes` field remains available and preserves existing JSON
-and conformance output. Equal stacks share its backing array, so it must be
-treated as read-only. Copy the slice before modifying it.
+and conformance output for ordinary scope stacks. Equal stacks share its
+backing array, so it must be treated as read-only. Copy the slice before
+modifying it. On very deep stacks, materializing every legacy slice would cost
+tokens times depth, so `Scopes` may be nil; use the `ScopeStack` accessors for
+authoritative names.
 
 ## Token categories
 

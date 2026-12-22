@@ -12,9 +12,11 @@ import (
 // offsets into the original line, and Scopes is ordered outermost first.
 //
 // ScopeStack is the immutable, comparable identity for Scopes. Equal scope
-// sequences from the same Grammar reuse both ScopeStack and the backing array
-// of Scopes. Scopes is retained for source compatibility and must be treated as
-// read-only; callers that need to modify it should copy it first.
+// sequences from the same Grammar reuse both ScopeStack and any materialized
+// backing array of Scopes. Scopes is retained for source compatibility and
+// must be treated as read-only; callers that need to modify it should copy it
+// first. Very deep scope stacks may leave Scopes nil to avoid quadratic legacy
+// slices; ScopeStack remains exact and its accessors are authoritative.
 type Token struct {
 	Start      int
 	End        int
@@ -506,14 +508,35 @@ func cloneLocation(source *Location) *Location {
 	return &result
 }
 
+// lineCompatibilityScopeBudget bounds how many legacy Token.Scopes entries one
+// line may materialize. Deeply nested lines keep ScopeStack identity and
+// accessors exact while avoiding quadratic legacy slices.
+const lineCompatibilityScopeBudget = 1 << 18
+
 type lineTokenHandler struct {
-	tokens      []Token
-	lastEnd     int
-	scopeStacks *scopeStackInterner
+	tokens               []Token
+	lastEnd              int
+	scopeStacks          *scopeStackInterner
+	compatibilityEntries int
 }
 
 func (g *Grammar) newLineTokenHandler() *lineTokenHandler {
 	return &lineTokenHandler{scopeStacks: &g.scopeStacks}
+}
+
+func (h *lineTokenHandler) compatibilityScopes(scopeStack *ScopeStack) []string {
+	if scopeStack == nil {
+		return nil
+	}
+	if scopeStack.compatibilityNames != nil {
+		return scopeStack.compatibilityNames
+	}
+	length := scopeStack.Len()
+	if length == 0 || h.compatibilityEntries+length > lineCompatibilityScopeBudget {
+		return nil
+	}
+	h.compatibilityEntries += length
+	return scopeStack.materializeCompatibilityNames()
 }
 
 func (h *lineTokenHandler) internScopes(scopes *attributedScopeStack) *ScopeStack {
@@ -531,7 +554,7 @@ func (h *lineTokenHandler) handle(scopes *attributedScopeStack, end int) {
 	h.tokens = append(h.tokens, Token{
 		Start:      h.lastEnd,
 		End:        end,
-		Scopes:     scopeStack.compatibilityNames,
+		Scopes:     h.compatibilityScopes(scopeStack),
 		ScopeStack: scopeStack,
 	})
 	h.lastEnd = end
@@ -569,7 +592,7 @@ func (h *lineTokenHandler) result(stack *StateStack, lineLength int) []Token {
 	return []Token{{
 		Start:      0,
 		End:        lineLength,
-		Scopes:     scopeStack.compatibilityNames,
+		Scopes:     h.compatibilityScopes(scopeStack),
 		ScopeStack: scopeStack,
 	}}
 }
