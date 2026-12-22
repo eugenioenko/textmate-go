@@ -2226,7 +2226,7 @@ None.
 - Adapter translation:
 
 ```text
-(?![\p{L}\p{M}\p{N}\p{Pc}\s]*\b(?:class|interface|struct|union|enum|event)\b)(?<return_type>(?<type_name>(?:ref\s+(?:readonly\s+)?)?(?:(?:(?<identifier>@?[_\p{L}\p{Nl}\p{Other_Alphabetic}][_\p{L}\p{Nl}\p{Other_Alphabetic}\p{Nd}]*)\s*::\s*)?(?<name_and_type_args>(?:@?[_\p{L}\p{Nl}\p{Other_Alphabetic}][_\p{L}\p{Nl}\p{Other_Alphabetic}\p{Nd}]*)\s*(?<type_args>\s*<(?:[^<>]|(?!))+>\s*)?)(?:\s*\.\s*(?!))*|(?<tuple>\s*\((?:[^()]|(?!))+\)))(?:\s*\?\s*)?(?:\s*\[(?:\s*,\s*)*]\s*\??\s*)*)\s+)(?<interface_name>(?!)\s*\.\s*)?(?<property_name>(?:@?[_\p{L}\p{Nl}\p{Other_Alphabetic}][_\p{L}\p{Nl}\p{Other_Alphabetic}\p{Nd}]*))\s*(?=\{|=>|//|/\*|$)
+(?![\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc}\p{Other_Alphabetic}\s]*\b(?:class|interface|struct|union|enum|event)\b)(?<return_type>(?<type_name>(?:ref\s+(?:readonly\s+)?)?(?:(?:(?<identifier>@?[_\p{L}\p{Nl}\p{Other_Alphabetic}][_\p{L}\p{Nl}\p{Other_Alphabetic}\p{Nd}]*)\s*::\s*)?(?<name_and_type_args>(?:@?[_\p{L}\p{Nl}\p{Other_Alphabetic}][_\p{L}\p{Nl}\p{Other_Alphabetic}\p{Nd}]*)\s*(?<type_args>\s*<(?:[^<>]|(?!))+>\s*)?)(?:\s*\.\s*(?!))*|(?<tuple>\s*\((?:[^()]|(?!))+\)))(?:\s*\?\s*)?(?:\s*\[(?:\s*,\s*)*]\s*\??\s*)*)\s+)(?<interface_name>(?!)\s*\.\s*)?(?<property_name>(?:@?[_\p{L}\p{Nl}\p{Other_Alphabetic}][_\p{L}\p{Nl}\p{Other_Alphabetic}\p{Nd}]*))\s*(?=\{|=>|//|/\*|$)
 ```
 
 ### 123. `csharp.json` — `$.repository["query-expression"].begin`
