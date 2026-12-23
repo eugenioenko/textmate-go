@@ -33,9 +33,29 @@ type tokenHandler interface {
 }
 
 type tokenizeStringResult struct {
-	stack        *StateStack
-	stoppedEarly bool
-	stoppedAt    int
+	stack          *StateStack
+	stoppedEarly   bool
+	stoppedAt      int
+	anchorPosition int
+	isFirstLine    bool
+	whilePending   bool
+	whileIndex     int
+}
+
+type tokenHandlerSnapshot interface {
+	tokenMark() (int, int)
+	restoreTokenMark(tokens, lastEnd int)
+}
+
+// tokenizeProgress holds the tokenizer state needed to continue a line after a
+// time-limit stop.
+type tokenizeProgress struct {
+	stack          *StateStack
+	linePos        int
+	anchorPosition int
+	isFirstLine    bool
+	whilePending   bool
+	whileIndex     int
 }
 
 type tokenizationBudget struct {
@@ -93,38 +113,83 @@ func tokenizeStringWithBudget(
 	checkWhileConditions bool,
 	budget tokenizationBudget,
 ) tokenizeStringResult {
+	return tokenizeStringResume(
+		grammar, lineText, isFirstLine, linePos, stack, handler,
+		checkWhileConditions, budget, nil,
+	)
+}
+
+func tokenizeStringResume(
+	grammar tokenizerGrammar,
+	lineText *oniguruma.String,
+	isFirstLine bool,
+	linePos int,
+	stack *StateStack,
+	handler tokenHandler,
+	checkWhileConditions bool,
+	budget tokenizationBudget,
+	resume *tokenizeProgress,
+) tokenizeStringResult {
 	lineLength := lineText.Len()
 	anchorPosition := -1
 	buffers := acquireMatchBuffers()
 	defer releaseMatchBuffers(buffers)
 
-	if budget.exceeded() {
-		return tokenizeStringResult{stack: stack, stoppedEarly: true, stoppedAt: linePos}
+	if resume != nil {
+		linePos = resume.linePos
+		stack = resume.stack
+		anchorPosition = resume.anchorPosition
+		isFirstLine = resume.isFirstLine
 	}
 
-	if checkWhileConditions {
-		checked := checkWhileWithBudget(
-			grammar, lineText, isFirstLine, linePos, stack, handler, budget, &buffers.while,
+	if resume == nil && budget.exceeded() {
+		return tokenizeStringResult{
+			stack: stack, stoppedEarly: true, stoppedAt: linePos,
+			anchorPosition: anchorPosition, isFirstLine: isFirstLine,
+			whilePending: checkWhileConditions, whileIndex: -1,
+		}
+	}
+
+	if checkWhileConditions && (resume == nil || resume.whilePending) {
+		startIndex := -1
+		useAnchor := false
+		if resume != nil {
+			startIndex = resume.whileIndex
+			useAnchor = resume.whileIndex >= 0
+		}
+		checked := checkWhileProgress(
+			grammar, lineText, isFirstLine, linePos, anchorPosition, stack, handler,
+			budget, &buffers.while, useAnchor, startIndex,
 		)
 		stack = checked.stack
 		linePos = checked.linePos
 		isFirstLine = checked.isFirstLine
 		anchorPosition = checked.anchorPosition
 		if checked.stoppedEarly {
-			return tokenizeStringResult{stack: stack, stoppedEarly: true, stoppedAt: linePos}
+			return tokenizeStringResult{
+				stack: stack, stoppedEarly: true, stoppedAt: linePos,
+				anchorPosition: anchorPosition, isFirstLine: isFirstLine,
+				whilePending: true, whileIndex: checked.whileIndex,
+			}
 		}
 	}
 
 	for {
 		if budget.exceeded() {
-			return tokenizeStringResult{stack: stack, stoppedEarly: true, stoppedAt: linePos}
+			return tokenizeStringResult{
+				stack: stack, stoppedEarly: true, stoppedAt: linePos,
+				anchorPosition: anchorPosition, isFirstLine: isFirstLine,
+			}
 		}
 
 		matched, matchedOK := matchRuleOrInjections(
 			grammar, lineText, isFirstLine, linePos, stack, anchorPosition, buffers,
 		)
 		if budget.exceeded() {
-			return tokenizeStringResult{stack: stack, stoppedEarly: true, stoppedAt: linePos}
+			return tokenizeStringResult{
+				stack: stack, stoppedEarly: true, stoppedAt: linePos,
+				anchorPosition: anchorPosition, isFirstLine: isFirstLine,
+			}
 		}
 		if !matchedOK || len(matched.captureIndices) == 0 {
 			handler.handle(stack.contentNameScopesList, lineLength)
@@ -134,6 +199,25 @@ func tokenizeStringWithBudget(
 		captures := matched.captureIndices
 		wholeMatch := captures[0]
 		hasAdvanced := wholeMatch.End > linePos
+
+		iterationStack := stack
+		iterationLinePos := linePos
+		iterationAnchor := anchorPosition
+		iterationIsFirst := isFirstLine
+		snapshot, hasSnapshot := handler.(tokenHandlerSnapshot)
+		var markTokens, markLastEnd int
+		if hasSnapshot {
+			markTokens, markLastEnd = snapshot.tokenMark()
+		}
+		stopDuringMatch := func() tokenizeStringResult {
+			if hasSnapshot {
+				snapshot.restoreTokenMark(markTokens, markLastEnd)
+			}
+			return tokenizeStringResult{
+				stack: iterationStack, stoppedEarly: true, stoppedAt: iterationLinePos,
+				anchorPosition: iterationAnchor, isFirstLine: iterationIsFirst,
+			}
+		}
 
 		if matched.matchedRuleID == endRuleID {
 			poppedRule, ok := grammar.getRule(stack.ruleID).(*beginEndRule)
@@ -147,7 +231,9 @@ func tokenizeStringWithBudget(
 
 			handler.handle(stack.contentNameScopesList, wholeMatch.Start)
 			stack = stack.withContentNameScopesList(stack.nameScopesList)
-			handleCapturesWithBudget(grammar, lineText, isFirstLine, stack, handler, poppedRule.endCaptures, captures, budget)
+			if handleCapturesWithBudget(grammar, lineText, isFirstLine, stack, handler, poppedRule.endCaptures, captures, budget) {
+				return stopDuringMatch()
+			}
 			handler.handle(stack.contentNameScopesList, wholeMatch.End)
 
 			popped := stack
@@ -187,7 +273,9 @@ func tokenizeStringWithBudget(
 
 			switch typedRule := matchedRule.(type) {
 			case *beginEndRule:
-				handleCapturesWithBudget(grammar, lineText, isFirstLine, stack, handler, typedRule.beginCaptures, captures, budget)
+				if handleCapturesWithBudget(grammar, lineText, isFirstLine, stack, handler, typedRule.beginCaptures, captures, budget) {
+					return stopDuringMatch()
+				}
 				handler.handle(stack.contentNameScopesList, wholeMatch.End)
 				anchorPosition = wholeMatch.End
 
@@ -210,7 +298,9 @@ func tokenizeStringWithBudget(
 				}
 
 			case *beginWhileRule:
-				handleCapturesWithBudget(grammar, lineText, isFirstLine, stack, handler, typedRule.beginCaptures, captures, budget)
+				if handleCapturesWithBudget(grammar, lineText, isFirstLine, stack, handler, typedRule.beginCaptures, captures, budget) {
+					return stopDuringMatch()
+				}
 				handler.handle(stack.contentNameScopesList, wholeMatch.End)
 				anchorPosition = wholeMatch.End
 
@@ -233,7 +323,9 @@ func tokenizeStringWithBudget(
 				}
 
 			case *matchRule:
-				handleCapturesWithBudget(grammar, lineText, isFirstLine, stack, handler, typedRule.captures, captures, budget)
+				if handleCapturesWithBudget(grammar, lineText, isFirstLine, stack, handler, typedRule.captures, captures, budget) {
+					return stopDuringMatch()
+				}
 				handler.handle(stack.contentNameScopesList, wholeMatch.End)
 				stack = stack.pop()
 
@@ -267,6 +359,8 @@ type whileCheckResult struct {
 	anchorPosition int
 	isFirstLine    bool
 	stoppedEarly   bool
+	whilePending   bool
+	whileIndex     int
 }
 
 // checkWhile walks active begin/while rules from the bottom of the stack to
@@ -302,9 +396,30 @@ func checkWhileWithBudget(
 	budget tokenizationBudget,
 	captureBuffer *[]oniguruma.Capture,
 ) whileCheckResult {
-	anchorPosition := -1
-	if stack != nil && stack.beginRuleCapturedEOL {
-		anchorPosition = 0
+	return checkWhileProgress(
+		grammar, lineText, isFirstLine, linePos, -1, stack, handler,
+		budget, captureBuffer, false, -1,
+	)
+}
+
+func checkWhileProgress(
+	grammar tokenizerGrammar,
+	lineText *oniguruma.String,
+	isFirstLine bool,
+	linePos int,
+	anchorPosition int,
+	stack *StateStack,
+	handler tokenHandler,
+	budget tokenizationBudget,
+	captureBuffer *[]oniguruma.Capture,
+	useAnchor bool,
+	startIndex int,
+) whileCheckResult {
+	if !useAnchor {
+		anchorPosition = -1
+		if stack != nil && stack.beginRuleCapturedEOL {
+			anchorPosition = 0
+		}
 	}
 
 	type whileStack struct {
@@ -318,11 +433,15 @@ func checkWhileWithBudget(
 		}
 	}
 
-	for index := len(whileRules) - 1; index >= 0; index-- {
+	if startIndex < 0 || startIndex >= len(whileRules) {
+		startIndex = len(whileRules) - 1
+	}
+	for index := startIndex; index >= 0; index-- {
 		if budget.exceeded() {
 			return whileCheckResult{
 				stack: stack, linePos: linePos, anchorPosition: anchorPosition,
 				isFirstLine: isFirstLine, stoppedEarly: true,
+				whilePending: true, whileIndex: index,
 			}
 		}
 		active := whileRules[index]
@@ -342,6 +461,7 @@ func checkWhileWithBudget(
 			return whileCheckResult{
 				stack: stack, linePos: linePos, anchorPosition: anchorPosition,
 				isFirstLine: isFirstLine, stoppedEarly: true,
+				whilePending: true, whileIndex: index,
 			}
 		}
 		if !matchedOK || matched.ruleID != whileRuleID {
@@ -353,8 +473,16 @@ func checkWhileWithBudget(
 			continue
 		}
 		wholeMatch := matched.captureIndices[0]
+		iterationLinePos := linePos
+		iterationAnchor := anchorPosition
+		iterationIsFirst := isFirstLine
+		snapshot, hasSnapshot := handler.(tokenHandlerSnapshot)
+		var markTokens, markLastEnd int
+		if hasSnapshot {
+			markTokens, markLastEnd = snapshot.tokenMark()
+		}
 		handler.handle(active.stack.contentNameScopesList, wholeMatch.Start)
-		handleCapturesWithBudget(
+		if handleCapturesWithBudget(
 			grammar,
 			lineText,
 			isFirstLine,
@@ -363,7 +491,16 @@ func checkWhileWithBudget(
 			active.rule.whileCaptures,
 			matched.captureIndices,
 			budget,
-		)
+		) {
+			if hasSnapshot {
+				snapshot.restoreTokenMark(markTokens, markLastEnd)
+			}
+			return whileCheckResult{
+				stack: stack, linePos: iterationLinePos, anchorPosition: iterationAnchor,
+				isFirstLine: iterationIsFirst, stoppedEarly: true,
+				whilePending: true, whileIndex: index,
+			}
+		}
 		handler.handle(active.stack.contentNameScopesList, wholeMatch.End)
 		anchorPosition = wholeMatch.End
 		if wholeMatch.End > linePos {
@@ -548,6 +685,9 @@ func handleCaptures(
 	)
 }
 
+// handleCapturesWithBudget returns true when a retokenized capture stopped
+// before finishing, so the caller can discard the partial match and retry it on
+// the next call.
 func handleCapturesWithBudget(
 	grammar tokenizerGrammar,
 	lineText *oniguruma.String,
@@ -557,9 +697,9 @@ func handleCapturesWithBudget(
 	captureRules []*captureRule,
 	captureIndices []oniguruma.Capture,
 	budget tokenizationBudget,
-) {
+) bool {
 	if len(captureRules) == 0 || len(captureIndices) == 0 {
-		return
+		return false
 	}
 
 	type localStackElement struct {
@@ -623,7 +763,7 @@ func handleCapturesWithBudget(
 			}
 			if end >= 0 {
 				captureText := oniguruma.NewString(string(lineRunes[:end]))
-				tokenizeStringWithBudget(
+				nested := tokenizeStringWithBudget(
 					grammar,
 					captureText,
 					isFirstLine && capture.Start == 0,
@@ -633,6 +773,9 @@ func handleCapturesWithBudget(
 					false,
 					budget,
 				)
+				if nested.stoppedEarly {
+					return true
+				}
 			}
 			continue
 		}
@@ -655,6 +798,7 @@ func handleCapturesWithBudget(
 		handler.handle(last.scopes, last.endPos)
 		localStack = localStack[:len(localStack)-1]
 	}
+	return false
 }
 
 func pushAttributedScope(
