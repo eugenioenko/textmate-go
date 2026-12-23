@@ -5,6 +5,8 @@ package oniguruma
 
 import (
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -24,6 +26,13 @@ const (
 	// for grammar loops that push several entries per rune. Oniguruma has no
 	// comparable limit, and an overflowing search records nothing in its memo.
 	maxBacktrackingStackSize = 1 << 21
+	// Each level of recursive subroutine expansion adds about 3% to the
+	// compile time of the C++ grammar. Four levels cover the nesting found
+	// in ordinary source, such as a<b<c<d<e>>>>.
+	maxSubroutineDepth = 4
+	// Runes. A group that calls itself several times grows exponentially with
+	// the depth; the largest expansion in the embedded grammars is 9K.
+	maxSubroutineExpansion = 1 << 16
 )
 
 // String is the immutable input wrapper corresponding to OnigString.
@@ -810,14 +819,13 @@ func applyExtendedOption(current bool, options []rune) bool {
 }
 
 func translatePattern(source string) (string, error) {
-	source = expandResolvableSubroutineCalls(source)
 	runes := []rune(source)
 	out := make([]rune, 0, len(runes)+16)
 	groupStarts := make([]int, 0, 4)
 	extended := false
 	extendedStack := make([]bool, 0, 4)
 	lastAtom := -1
-	firstSubroutine := ""
+	calls := false
 	for index := 0; index < len(runes); {
 		if extended && runes[index] == '#' {
 			for index < len(runes) && runes[index] != '\n' {
@@ -828,16 +836,12 @@ func translatePattern(source string) (string, error) {
 		}
 		switch runes[index] {
 		case '\\':
-			if subroutine, next, ok := subroutineCallAt(runes, index); ok {
-				if firstSubroutine == "" {
-					firstSubroutine = subroutine
-				}
-				// regexp2 has no subexpression-call operator. Neutralize only
-				// the unsupported atom so other alternatives in the same
-				// TextMate pattern remain usable (for example, the primitive
-				// type branch in the Thrift field grammar).
+			if _, next, ok := subroutineCallAt(runes, index); ok {
+				// The call stays an atom until expandSubroutineCalls replaces
+				// it in the translated pattern.
+				calls = true
 				lastAtom = len(out)
-				out = append(out, []rune(neverMatch)...)
+				out = append(out, runes[index:next]...)
 				index = next
 				continue
 			}
@@ -966,217 +970,339 @@ func translatePattern(source string) (string, error) {
 			index++
 		}
 	}
-	translated := string(out)
-	if firstSubroutine != "" {
+	if !calls {
+		return string(out), nil
+	}
+	translated, unresolved := expandSubroutineCalls(out)
+	if unresolved != "" {
 		return translated, &partialTranslationError{
-			message: fmt.Sprintf("oniguruma subroutine call %q was neutralized", firstSubroutine),
+			message: fmt.Sprintf("oniguruma subroutine call %q was neutralized", unresolved),
 		}
 	}
 	return translated, nil
 }
 
-type namedSubroutineDefinition struct {
-	name      string
-	body      string
-	start     int
-	end       int
-	zeroCount bool
+type subroutineGroup struct {
+	open, body, close int
+	name              string
+	capturing         bool
+	// extended is the x-mode state at the start of the body; outerExtended is
+	// restored when the group closes.
+	extended, outerExtended bool
+	alternation             bool
+	backreference           bool
+	zeroCount               bool
+	// nested counts the capturing groups opened inside this group.
+	nested int
 }
 
-// expandResolvableSubroutineCalls converts Oniguruma's named subexpression
-// calls to non-capturing copies of their definitions. regexp2 does not expose
-// a subexpression-call operator, but expansion is exact for acyclic
-// definitions and for the common right-recursive `item self?` form used by
-// generated TextMate grammars. Calls involved in any other cycle are left for
-// translatePattern to neutralize with an unsupported-syntax diagnostic.
-func expandResolvableSubroutineCalls(source string) string {
-	definitions := collectNamedSubroutineDefinitions(source)
-	if len(definitions) == 0 {
-		return source
-	}
+// A subroutineEvent is either the opening of a capturing group or a call.
+type subroutineEvent struct {
+	start, end int
+	group      *subroutineGroup
+	reference  string
+	parent     *subroutineGroup
+	// opened counts the capturing groups opened before a call.
+	opened   int
+	extended bool
+}
 
-	memo := make(map[string]string, len(definitions))
-	visiting := make(map[string]bool, len(definitions))
-	var expandDefinition func(string) (string, bool)
-	expandDefinition = func(name string) (string, bool) {
-		if expanded, ok := memo[name]; ok {
-			return expanded, true
-		}
-		definition, ok := definitions[name]
-		if !ok || visiting[name] {
-			return "", false
-		}
-		visiting[name] = true
-		defer delete(visiting, name)
+type subroutineExpander struct {
+	runes  []rune
+	groups []*subroutineGroup
+	names  map[string]*subroutineGroup
+	events []subroutineEvent
+	// conditional is set by a `(?(...)` group, whose condition this scanner
+	// would number as a capturing group.
+	conditional bool
+	limit       int
+	depth       map[*subroutineGroup]int
+	out         []rune
+	unresolved  string
+}
 
-		body := definition.body
-		repeat := false
-		if prefix, ok := trimRightRecursiveTail(body, name); ok {
-			body = prefix
-			repeat = true
-		}
-		expanded, ok := rewriteSubroutineCalls(body, expandDefinition)
-		if !ok {
-			return "", false
-		}
-		if repeat {
-			expanded = "(?:" + expanded + ")+"
-		}
-		memo[name] = expanded
-		return expanded, true
-	}
-
-	runes := []rune(source)
-	zeroDefinitions := make(map[int]namedSubroutineDefinition)
-	for _, definition := range definitions {
-		if definition.zeroCount {
-			zeroDefinitions[definition.start] = definition
+// expandSubroutineCalls replaces the Oniguruma subexpression calls (`\g<name>`,
+// `\g<N>`, `\g<-N>`, `\g<+N>`) of a translated pattern, which regexp2 lacks,
+// with non-capturing copies of the called group, so capture numbers do not
+// move. Acyclic calls and the right-recursive `item self?` form expand
+// exactly. Any other recursion is unrolled maxSubroutineDepth times, less
+// when the result would exceed maxSubroutineExpansion, and never matches
+// input nested more deeply. A copy does not update the captures of the group
+// it was copied from, so a group holding a backreference to one of its own
+// captures is not expanded, and neither is the whole pattern (`\g<0>`). A call
+// that cannot be expanded never matches and the first such call is returned.
+func expandSubroutineCalls(runes []rune) (expanded, unresolved string) {
+	expander := newSubroutineExpander(runes)
+	for limit := maxSubroutineDepth; ; limit-- {
+		if expander.expand(limit) || limit == 0 {
+			return string(expander.out), expander.unresolved
 		}
 	}
+}
 
-	var result strings.Builder
+func newSubroutineExpander(runes []rune) *subroutineExpander {
+	expander := &subroutineExpander{
+		runes: runes,
+		names: make(map[string]*subroutineGroup),
+		depth: make(map[*subroutineGroup]int),
+	}
+	extended := false
+	var stack []*subroutineGroup
 	for index := 0; index < len(runes); {
-		if definition, ok := zeroDefinitions[index]; ok {
-			// Preserve the capture slot while removing dead definition
-			// bodies. Their {0} quantifier means they never participate in a
-			// match, but retaining a plain group keeps later capture numbers
-			// stable and also accepts Oniguruma names containing hyphens.
-			result.WriteString("(" + neverMatch + "){0}")
-			index = definition.end
-			continue
-		}
-		if call, end, ok := subroutineCallAt(runes, index); ok {
-			name := call[3 : len(call)-1]
-			if expanded, ok := expandDefinition(name); ok {
-				result.WriteString("(?:" + expanded + ")")
+		switch {
+		case runes[index] == '\\':
+			if call, end, ok := subroutineCallAt(runes, index); ok {
+				event := subroutineEvent{
+					start: index, end: end,
+					reference: call[3 : len(call)-1],
+					opened:    len(expander.groups),
+					extended:  extended,
+				}
+				if len(stack) != 0 {
+					event.parent = stack[len(stack)-1]
+				}
+				expander.events = append(expander.events, event)
 				index = end
 				continue
 			}
-		}
-		result.WriteRune(runes[index])
-		index++
-	}
-	return result.String()
-}
-
-func collectNamedSubroutineDefinitions(source string) map[string]namedSubroutineDefinition {
-	runes := []rune(source)
-	result := make(map[string]namedSubroutineDefinition)
-	for index := 0; index+4 < len(runes); index++ {
-		if runes[index] == '\\' {
-			index++
-			continue
-		}
-		if runes[index] == '[' {
+			if reference, ok := backreferenceAt(runes, index); ok {
+				referenced := expander.resolve(subroutineEvent{reference: reference, opened: len(expander.groups)})
+				for _, group := range stack {
+					if referenced == nil || referenced.open >= group.open {
+						group.backreference = true
+					}
+				}
+			}
+			index += 2
+		case runes[index] == '[':
 			if end := classEnd(runes, index); end != -1 {
-				index = end - 1
-			}
-			continue
-		}
-		if runes[index] != '(' || runes[index+1] != '?' || runes[index+2] != '<' {
-			continue
-		}
-		if runes[index+3] == '=' || runes[index+3] == '!' {
-			continue
-		}
-		nameEnd := index + 3
-		for nameEnd < len(runes) && runes[nameEnd] != '>' {
-			nameEnd++
-		}
-		if nameEnd == len(runes) || nameEnd == index+3 {
-			continue
-		}
-		groupEnd := namedGroupEnd(runes, index)
-		if groupEnd == -1 {
-			continue
-		}
-		end := groupEnd
-		zeroCount := end+3 <= len(runes) && string(runes[end:end+3]) == "{0}"
-		if zeroCount {
-			end += 3
-		}
-		name := string(runes[index+3 : nameEnd])
-		if _, exists := result[name]; !exists {
-			result[name] = namedSubroutineDefinition{
-				name:      name,
-				body:      string(runes[nameEnd+1 : groupEnd-1]),
-				start:     index,
-				end:       end,
-				zeroCount: zeroCount,
-			}
-		}
-	}
-	return result
-}
-
-func namedGroupEnd(runes []rune, start int) int {
-	depth := 0
-	for index := start; index < len(runes); index++ {
-		if runes[index] == '\\' {
-			index++
-			continue
-		}
-		if runes[index] == '[' {
-			if end := classEnd(runes, index); end != -1 {
-				index = end - 1
-			}
-			continue
-		}
-		if index+2 < len(runes) && runes[index] == '(' && runes[index+1] == '?' && runes[index+2] == '#' {
-			index = commentEnd(runes, index+3) - 1
-			continue
-		}
-		switch runes[index] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 {
-				return index + 1
-			}
-		}
-	}
-	return -1
-}
-
-func trimRightRecursiveTail(body, name string) (string, bool) {
-	trimmed := strings.TrimRightFunc(body, unicode.IsSpace)
-	for _, call := range []string{`\g<` + name + `>?`, `\g'` + name + `'?`} {
-		if strings.HasSuffix(trimmed, call) {
-			return strings.TrimSuffix(trimmed, call), true
-		}
-	}
-	return body, false
-}
-
-func rewriteSubroutineCalls(
-	source string,
-	expand func(string) (string, bool),
-) (string, bool) {
-	runes := []rune(source)
-	var result strings.Builder
-	for index := 0; index < len(runes); {
-		if runes[index] == '[' {
-			if end := classEnd(runes, index); end != -1 {
-				result.WriteString(string(runes[index:end]))
 				index = end
+			} else {
+				index++
+			}
+		case extended && runes[index] == '#':
+			for index < len(runes) && runes[index] != '\n' {
+				index++
+			}
+		case runes[index] == '(':
+			if index+2 < len(runes) && runes[index+1] == '?' && runes[index+2] == '#' {
+				index = commentEnd(runes, index+3)
 				continue
 			}
-		}
-		if call, end, ok := subroutineCallAt(runes, index); ok {
-			name := call[3 : len(call)-1]
-			expanded, ok := expand(name)
-			if !ok {
-				return "", false
+			group := &subroutineGroup{open: index, body: index + 1, close: -1, outerExtended: extended}
+			if end, scoped, newExtended, ok := inlineOptionGroup(runes, index, extended); ok {
+				extended = newExtended
+				index = end
+				if !scoped {
+					continue
+				}
+			} else if name, body, ok := groupNameAt(runes, index); ok {
+				group.name, group.body, group.capturing = name, body, true
+				index = body
+			} else {
+				group.capturing = index+1 == len(runes) || runes[index+1] != '?'
+				expander.conditional = expander.conditional || index+2 < len(runes) && !group.capturing && runes[index+2] == '('
+				index++
 			}
-			result.WriteString("(?:" + expanded + ")")
-			index = end
+			group.extended = extended
+			if group.capturing {
+				expander.groups = append(expander.groups, group)
+				expander.events = append(expander.events, subroutineEvent{start: group.open, end: group.body, group: group})
+				group.nested = len(expander.groups)
+				if _, exists := expander.names[group.name]; !exists && group.name != "" {
+					expander.names[group.name] = group
+				}
+			}
+			stack = append(stack, group)
+		case runes[index] == ')':
+			if len(stack) != 0 {
+				group := stack[len(stack)-1]
+				stack = stack[:len(stack)-1]
+				group.close = index
+				group.nested = len(expander.groups) - group.nested
+				group.zeroCount = group.name != "" && index+3 < len(runes) && string(runes[index+1:index+4]) == "{0}"
+				extended = group.outerExtended
+			}
+			index++
+		case runes[index] == '|':
+			if len(stack) != 0 {
+				stack[len(stack)-1].alternation = true
+			}
+			index++
+		default:
+			index++
+		}
+	}
+	return expander
+}
+
+func groupNameAt(runes []rune, start int) (name string, body int, ok bool) {
+	if start+3 >= len(runes) || runes[start+1] != '?' {
+		return "", 0, false
+	}
+	close := rune('>')
+	switch {
+	case runes[start+2] == '<' && runes[start+3] != '=' && runes[start+3] != '!':
+	case runes[start+2] == '\'':
+		close = '\''
+	default:
+		return "", 0, false
+	}
+	end := start + 3
+	for end < len(runes) && runes[end] != close {
+		end++
+	}
+	if end == len(runes) || end == start+3 {
+		return "", 0, false
+	}
+	return string(runes[start+3 : end]), end + 1, true
+}
+
+func backreferenceAt(runes []rune, start int) (reference string, ok bool) {
+	end := start + 1
+	if end+1 < len(runes) && runes[end] == 'k' && (runes[end+1] == '<' || runes[end+1] == '\'') {
+		close := rune('>')
+		if runes[end+1] == '\'' {
+			close = '\''
+		}
+		end += 2
+		for end < len(runes) && runes[end] != close {
+			end++
+		}
+		return string(runes[start+3 : end]), true
+	}
+	for end < len(runes) && runes[end] >= '0' && runes[end] <= '9' {
+		end++
+	}
+	return string(runes[start+1 : end]), end > start+1 && runes[start+1] != '0'
+}
+
+// expand reports whether the pattern fits maxSubroutineExpansion when its
+// recursive calls are unrolled limit times.
+func (e *subroutineExpander) expand(limit int) bool {
+	e.limit = limit
+	e.out = e.out[:0]
+	e.unresolved = ""
+	e.emit(0, len(e.runes), false)
+	return len(e.out) <= maxSubroutineExpansion
+}
+
+// emit writes runes[start:end]. A copy drops the captures of the groups it
+// contains.
+func (e *subroutineExpander) emit(start, end int, copied bool) {
+	first, _ := slices.BinarySearchFunc(e.events, start, func(event subroutineEvent, start int) int {
+		return event.start - start
+	})
+	for _, event := range e.events[first:] {
+		if event.start >= end || e.limit != 0 && len(e.out) > maxSubroutineExpansion {
+			break
+		}
+		if event.start < start {
 			continue
 		}
-		result.WriteRune(runes[index])
-		index++
+		e.out = append(e.out, e.runes[start:event.start]...)
+		start = event.end
+		switch group := event.group; {
+		case group == nil:
+			e.call(event)
+		case group.zeroCount:
+			// A {0} definition never participates in a match. Dropping its
+			// body keeps the capture slots it declares and also accepts
+			// Oniguruma names containing hyphens.
+			if !copied {
+				e.out = append(e.out, []rune("("+neverMatch+strings.Repeat("()", group.nested)+"){0}")...)
+			}
+			start = group.close + len("){0}")
+		case copied:
+			e.out = append(e.out, '(', '?', ':')
+		default:
+			start = event.start
+		}
 	}
-	return result.String(), true
+	e.out = append(e.out, e.runes[start:end]...)
+}
+
+func (e *subroutineExpander) call(event subroutineEvent) {
+	target := e.resolve(event)
+	if e.limit == 0 || target == nil || target.close == -1 || target.backreference {
+		// Only the call is neutralized, so that other alternatives of the
+		// pattern stay usable.
+		if e.unresolved == "" {
+			e.unresolved = string(e.runes[event.start:event.end])
+		}
+		e.out = append(e.out, []rune(neverMatch)...)
+		return
+	}
+	if e.depth[target] == e.limit {
+		e.out = append(e.out, []rune(neverMatch)...)
+		return
+	}
+	e.depth[target]++
+	switch {
+	case target.extended == event.extended:
+		e.out = append(e.out, '(', '?', ':')
+	case target.extended:
+		e.out = append(e.out, '(', '?', 'x', ':')
+	default:
+		e.out = append(e.out, '(', '?', '-', 'x', ':')
+	}
+	if end, ok := e.rightRecursiveTail(target); ok {
+		e.out = append(e.out, '(', '?', ':')
+		e.emit(target.body, end, true)
+		e.out = append(e.out, ')', '+')
+	} else {
+		e.emit(target.body, target.close, true)
+	}
+	e.out = append(e.out, ')')
+	e.depth[target]--
+}
+
+func (e *subroutineExpander) resolve(event subroutineEvent) *subroutineGroup {
+	number, err := strconv.Atoi(event.reference)
+	if err != nil {
+		return e.names[event.reference]
+	}
+	if e.conditional {
+		return nil
+	}
+	switch event.reference[0] {
+	case '+':
+		number += event.opened
+	case '-':
+		number += event.opened + 1
+	}
+	if number < 1 || number > len(e.groups) {
+		return nil
+	}
+	return e.groups[number-1]
+}
+
+// rightRecursiveTail reports where the body of a group shaped `item self?`
+// ends without its tail call. Such a group matches exactly `(?:item)+`.
+func (e *subroutineExpander) rightRecursiveTail(target *subroutineGroup) (end int, ok bool) {
+	if target.alternation {
+		return 0, false
+	}
+	first, _ := slices.BinarySearchFunc(e.events, target.body, func(event subroutineEvent, start int) int {
+		return event.start - start
+	})
+	for _, event := range e.events[first:] {
+		if event.start >= target.close {
+			break
+		}
+		if event.group != nil || e.resolve(event) != target {
+			continue
+		}
+		rest := e.runes[event.end:target.close]
+		if ok || event.parent != target || len(rest) == 0 || rest[0] != '?' {
+			return 0, false
+		}
+		if tail := strings.TrimSpace(string(rest[1:])); tail != "" || !target.extended && len(rest) != 1 {
+			return 0, false
+		}
+		end, ok = event.start, true
+	}
+	return end, ok
 }
 
 func subroutineCallAt(runes []rune, start int) (text string, end int, ok bool) {

@@ -327,3 +327,32 @@ func TestGrammarTokenizeLineUsesNestedRepositoryHeadingBeforeParagraph(t *testin
 		t.Fatalf("heading tokens = %#v, want %#v", second.Tokens, want)
 	}
 }
+
+func TestGrammarTokenizeLineMatchesRecursiveSubroutineCall(t *testing.T) {
+	match := `(\[)((?<square>[^\[\]\\]|\\.|\[\g<square>*+\])*+)(\])(\()([^)]*)(\))`
+	title, url := "string.other.link.title.test", "markup.underline.link.test"
+	raw := &RawGrammar{
+		ScopeName: "text.test",
+		Patterns: []*RawRule{{
+			Match:    &match,
+			Captures: RawCaptures{"2": {Name: &title}, "6": {Name: &url}},
+		}},
+	}
+	grammar := newGrammar(raw.ScopeName, raw, nil)
+
+	result := grammar.TokenizeLine("see [a [b [c]] d](u)", InitialState)
+	want := []Token{
+		{Start: 0, End: 4, Scopes: []string{"text.test"}},
+		{Start: 4, End: 5, Scopes: []string{"text.test"}},
+		{Start: 5, End: 16, Scopes: []string{"text.test", title}},
+		{Start: 16, End: 18, Scopes: []string{"text.test"}},
+		{Start: 18, End: 19, Scopes: []string{"text.test", url}},
+		{Start: 19, End: 20, Scopes: []string{"text.test"}},
+	}
+	if !tokenValuesEqual(result.Tokens, want) {
+		t.Fatalf("tokens = %#v, want %#v", result.Tokens, want)
+	}
+	if diagnostics := grammar.Diagnostics(); len(diagnostics) != 0 {
+		t.Fatalf("unexpected diagnostics: %+v", diagnostics)
+	}
+}
