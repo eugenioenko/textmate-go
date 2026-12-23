@@ -38,8 +38,8 @@ function fixture(owner = 'contributor') {
     pr, run, results, prs: [pr], latest: pr, attempt: 2, writes: [],
     artifacts: [{ id: 8, name: 'performance-2', size_in_bytes: 500, expired: false }],
     comments: [{ id: 1, user: { login: 'contributor' }, body: marker }],
-    prepare: () => publish(repository, { pull_request: pr }, api),
-    finish: () => publish(repository, { workflow_run: run }, api),
+    prepare: () => publish(repository, { action: 'requested', workflow_run: { ...run, head_sha: pr.head.sha, conclusion: null } }, api),
+    finish: () => publish(repository, { action: 'completed', workflow_run: run }, api),
   };
 
   function api(route, { method, body } = {}) {
@@ -87,6 +87,19 @@ test('a fork PR reserves one bot comment, updates it even if another job fails, 
   assert.equal(f.writes.length, 3, 'stale run after a push');
 });
 
+test('a run awaiting approval reserves the comment until the approved attempt completes', () => {
+  const f = fixture();
+  f.run.conclusion = 'action_required';
+  f.finish();
+  assert.match(f.writes[0].body, /Waiting for benchmark results/);
+  f.run.conclusion = 'success';
+  f.run.run_attempt = ++f.attempt;
+  f.artifacts[0].name = 'performance-3';
+  f.finish();
+  assert.equal(f.writes[1].endpoint, 'issues/comments/9');
+  assert.match(f.writes[1].body, /Geometric-mean time change/);
+});
+
 test('same-repository runs can post results before the placeholder', () => {
   const f = fixture('maintainer');
   f.run.pull_requests = [{ number: 7 }];
@@ -105,7 +118,6 @@ test('skip stale, ambiguous, and unrelated runs', () => {
     (f) => { f.run.head_repository = { ...f.run.head_repository, full_name: 'other/repo' }; },
     (f) => { f.run.pull_requests = [{ number: 8 }]; },
     (f) => { f.run.event = 'push'; },
-    (f) => { f.run.conclusion = 'action_required'; },
     (f) => { f.attempt++; },
     (f) => { f.latest = { ...f.pr, state: 'closed' }; },
     (f) => { f.latest = { ...f.pr, head: { ...f.pr.head, sha: 'c'.repeat(40) } }; },
