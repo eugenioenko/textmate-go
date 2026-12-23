@@ -51,6 +51,9 @@ jobs:
           cache: pnpm
           cache-dependency-path: conformance/pnpm-lock.yaml
 
+      - name: Test performance report publishing
+        run: node --test benchmarks/upsert-performance-comment.test.mjs
+
       - name: Clone pinned reference repositories
         shell: bash
         run: |
@@ -176,20 +179,19 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
-    permissions:
-      contents: read
-      pull-requests: write
 
     steps:
       - name: Check out PR head
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
 
       - name: Check out exact base commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
           path: .benchmark-base
 
       - name: Set up Go
@@ -205,15 +207,13 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           COUNT: "3"
           BENCH_TIME: 500ms
-          REPORT_FILE: ${{ runner.temp }}/performance-report.md
+          RESULTS_FILE: ${{ runner.temp }}/performance.json
         run: node benchmarks/compare-go-refs.mjs
 
-      - name: Create or update PR performance comment
-        if: >-
-          github.event.pull_request.head.repo.full_name == github.repository &&
-          github.actor != 'dependabot[bot]'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          REPORT_FILE: ${{ runner.temp }}/performance-report.md
-        run: node benchmarks/upsert-performance-comment.mjs
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: performance-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/performance.json
+          if-no-files-found: error
+          retention-days: 14
