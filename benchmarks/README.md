@@ -96,8 +96,9 @@ vscode-textmate, Node tokenization, and Oniguruma are not part of this job.
 Both binaries use the same benchmark source and corpus, with dependencies
 resolved separately from each checkout's `go.mod`.
 
-When a PR opens, reopens, or gets a new commit, GitHub Actions reserves or
-updates one performance comment, including on PRs from forks. The read-only
+When GitHub requests a CI run for a new, reopened, or updated PR, the
+reporting workflow reserves or updates one performance comment. This also
+works for PRs from forks. The read-only
 benchmark job writes the table to its job summary and uploads the measurements
 as JSON. When CI finishes, a separate workflow running code from the default
 branch validates those measurements and updates the same comment. If the
