@@ -65,6 +65,9 @@ type Grammar struct {
 	stateStacks stateStackInterner
 
 	patterns *oniguruma.PatternCache
+
+	tokenizeProgress      map[tokenizeProgressKey]*tokenizationProgress
+	tokenizeProgressOrder []tokenizeProgressKey
 }
 
 // newGrammar constructs the integration object used by Registry. The raw
@@ -195,39 +198,123 @@ func (g *Grammar) tokenizeLineWithOptions(
 			0,
 		)
 	}
-	if budget.exceeded() {
-		handler := g.newLineTokenHandler()
-		return stoppedLineResult(
-			handler,
-			g.stateStacks.intern(prev),
-			lineLength,
-			StopReasonTimeLimit,
-			0,
-		)
+
+	startState := g.stateStacks.intern(prev)
+	progressKey := tokenizeProgressKey{line: line, state: startState}
+	progress := g.tokenizeProgress[progressKey]
+	var resume *tokenizeProgress
+	if progress == nil {
+		progress = &tokenizationProgress{
+			stack:          prev,
+			anchorPosition: -1,
+			isFirstLine:    isFirstLine,
+			handler:        g.newLineTokenHandler(),
+		}
+	} else {
+		resume = progress.resumeState()
 	}
 
 	input := oniguruma.NewString(line + "\n")
-	handler := g.newLineTokenHandler()
-	result := tokenizeStringWithBudget(
+	result := tokenizeStringResume(
 		g,
 		input,
 		isFirstLine,
 		0,
 		prev,
-		handler,
+		progress.handler,
 		true,
 		budget,
+		resume,
 	)
+	progressLinePos := result.stoppedAt
 	if result.stoppedAt > lineLength {
 		result.stoppedAt = lineLength
 	}
 
+	if result.stoppedEarly {
+		progress.stack = result.stack
+		progress.linePos = progressLinePos
+		progress.anchorPosition = result.anchorPosition
+		progress.isFirstLine = result.isFirstLine
+		progress.whilePending = result.whilePending
+		progress.whileIndex = result.whileIndex
+		if result.whilePending && result.whileIndex < 0 {
+			progress.anchorPosition = -1
+		}
+		g.saveTokenizeProgress(progressKey, progress)
+	} else {
+		g.deleteTokenizeProgress(progressKey)
+	}
+
 	return LineResult{
-		Tokens:        handler.result(result.stack, lineLength),
+		Tokens:        progress.handler.result(result.stack, lineLength),
 		RuleStack:     g.stateStacks.intern(result.stack),
 		Stopped:       result.stoppedEarly,
 		StoppedReason: stopReason(result.stoppedEarly, StopReasonTimeLimit),
 		StoppedAt:     result.stoppedAt,
+	}
+}
+
+type tokenizeProgressKey struct {
+	line  string
+	state *StateStack
+}
+
+type tokenizationProgress struct {
+	stack          *StateStack
+	linePos        int
+	anchorPosition int
+	isFirstLine    bool
+	whilePending   bool
+	whileIndex     int
+	handler        *lineTokenHandler
+}
+
+func (p *tokenizationProgress) resumeState() *tokenizeProgress {
+	return &tokenizeProgress{
+		stack:          p.stack,
+		linePos:        p.linePos,
+		anchorPosition: p.anchorPosition,
+		isFirstLine:    p.isFirstLine,
+		whilePending:   p.whilePending,
+		whileIndex:     p.whileIndex,
+	}
+}
+
+const maxTokenizeProgress = 32
+
+func (g *Grammar) saveTokenizeProgress(key tokenizeProgressKey, progress *tokenizationProgress) {
+	if g.tokenizeProgress == nil {
+		g.tokenizeProgress = make(map[tokenizeProgressKey]*tokenizationProgress)
+	}
+	if _, exists := g.tokenizeProgress[key]; !exists {
+		for len(g.tokenizeProgress) >= maxTokenizeProgress {
+			if len(g.tokenizeProgressOrder) == 0 {
+				clear(g.tokenizeProgress)
+				break
+			}
+			oldest := g.tokenizeProgressOrder[0]
+			g.tokenizeProgressOrder = g.tokenizeProgressOrder[1:]
+			delete(g.tokenizeProgress, oldest)
+		}
+		g.tokenizeProgressOrder = append(g.tokenizeProgressOrder, key)
+	}
+	g.tokenizeProgress[key] = progress
+}
+
+func (g *Grammar) deleteTokenizeProgress(key tokenizeProgressKey) {
+	if g.tokenizeProgress == nil {
+		return
+	}
+	if _, exists := g.tokenizeProgress[key]; !exists {
+		return
+	}
+	delete(g.tokenizeProgress, key)
+	for index, candidate := range g.tokenizeProgressOrder {
+		if candidate == key {
+			g.tokenizeProgressOrder = append(g.tokenizeProgressOrder[:index], g.tokenizeProgressOrder[index+1:]...)
+			break
+		}
 	}
 }
 
@@ -546,6 +633,15 @@ func (h *lineTokenHandler) internScopes(scopes *attributedScopeStack) *ScopeStac
 	return h.scopeStacks.intern(scopes)
 }
 
+func (h *lineTokenHandler) tokenMark() (int, int) {
+	return len(h.tokens), h.lastEnd
+}
+
+func (h *lineTokenHandler) restoreTokenMark(tokens, lastEnd int) {
+	h.tokens = h.tokens[:tokens]
+	h.lastEnd = lastEnd
+}
+
 func (h *lineTokenHandler) handle(scopes *attributedScopeStack, end int) {
 	if end <= h.lastEnd {
 		return
@@ -561,15 +657,22 @@ func (h *lineTokenHandler) handle(scopes *attributedScopeStack, end int) {
 }
 
 func (h *lineTokenHandler) result(stack *StateStack, lineLength int) []Token {
+	tokens := h.tokens
 	if h.lastEnd < lineLength {
 		var scopes *attributedScopeStack
 		if stack != nil {
 			scopes = stack.contentNameScopesList
 		}
-		h.handle(scopes, lineLength)
+		scopeStack := h.internScopes(scopes)
+		tokens = append(tokens, Token{
+			Start:      h.lastEnd,
+			End:        lineLength,
+			Scopes:     scopeStack.compatibilityNames,
+			ScopeStack: scopeStack,
+		})
 	}
-	result := make([]Token, 0, len(h.tokens))
-	for _, token := range h.tokens {
+	result := make([]Token, 0, len(tokens))
+	for _, token := range tokens {
 		if token.Start >= lineLength {
 			break
 		}
