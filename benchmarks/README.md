@@ -96,12 +96,16 @@ vscode-textmate, Node tokenization, and Oniguruma are not part of this job.
 Both binaries use the same benchmark source and corpus, with dependencies
 resolved separately from each checkout's `go.mod`.
 
-The workflow writes the full table to the job summary and to one persistent PR
-comment. Later pushes update that comment instead of adding another. Benchmark
-or corpus errors fail the job, but timing changes are informational because
-shared-runner timing is noisy. GitHub gives fork-originated PRs a read-only
-token, so those runs keep the report in the job summary without attempting a
-comment. To reproduce the comparison locally:
+When GitHub requests a CI run for a new, reopened, or updated PR, the
+reporting workflow reserves or updates one performance comment. This also
+works for PRs from forks. The read-only
+benchmark job writes the table to its job summary and uploads the measurements
+as JSON. When CI finishes, a separate workflow running code from the default
+branch validates those measurements and updates the same comment. If the
+benchmark fails, the comment links to the CI run.
+
+Benchmark or corpus errors fail the job. Timing changes are informational
+because shared runners are noisy. To reproduce the comparison locally:
 
 ```sh
 BASE_DIR=/path/to/base-checkout node benchmarks/compare-go-refs.mjs
