@@ -1,6 +1,9 @@
 package textmate
 
-import "sync/atomic"
+import (
+	"sync/atomic"
+	"weak"
+)
 
 // ScopeStackID identifies one interned scope-name stack. IDs are comparable
 // and unique within the current process, so they can be used directly as map
@@ -19,9 +22,10 @@ func (id ScopeStackID) IsZero() bool {
 }
 
 // ScopeStack is an immutable, interned sequence of TextMate scope names.
-// Equal scope sequences produced by one Grammar have the same *ScopeStack and
-// ScopeStackID, including when the tokenizer reconstructed its internal stack.
-// A ScopeStack remains valid after its Grammar or Registry is no longer used.
+// While equal scope sequences produced by one Grammar are both live, they have
+// the same *ScopeStack and ScopeStackID, including when the tokenizer
+// reconstructed its internal stack. A ScopeStack remains valid after its
+// Grammar or Registry is no longer used.
 //
 // ScopeStack values are owned by the library and must not be modified. Its
 // accessors are safe to call concurrently.
@@ -122,7 +126,11 @@ func rangeScopePath(path *scopeStack, yield func(string) bool) bool {
 type scopeStackInterner struct {
 	owner  uint64
 	nextID uint64
-	byHash map[uint64][]*ScopeStack
+	// byHash uses weak references so token scope stacks, their paths, and any
+	// materialized legacy Scopes slices do not live as long as the Grammar.
+	byHash    map[uint64][]weak.Pointer[ScopeStack]
+	calls     uint64
+	lastSweep uint64
 
 	// recent is a small bounded identity cache for internal paths that survive
 	// across adjacent tokens or lines (especially the root path). It avoids
@@ -133,11 +141,12 @@ type scopeStackInterner struct {
 }
 
 type scopeStackCacheEntry struct {
-	path  *scopeStack
-	stack *ScopeStack
+	stack weak.Pointer[ScopeStack]
 }
 
 var nextScopeStackOwner atomic.Uint64
+
+const scopeStackInternerSweepInterval = 256
 
 func (i *scopeStackInterner) intern(scopes *attributedScopeStack) *ScopeStack {
 	var path *scopeStack
@@ -145,13 +154,13 @@ func (i *scopeStackInterner) intern(scopes *attributedScopeStack) *ScopeStack {
 		path = scopes.scopePath
 	}
 	for index := range i.recent {
-		entry := i.recent[index]
-		if entry.stack != nil && entry.path == path {
-			return entry.stack
+		stack := i.recent[index].stack.Value()
+		if stack != nil && stack.path == path {
+			return stack
 		}
 	}
 	stack := i.internPathWithHash(path, hashScopePath(path))
-	i.recent[i.recentIndex%uint8(len(i.recent))] = scopeStackCacheEntry{path: path, stack: stack}
+	i.recent[i.recentIndex%uint8(len(i.recent))] = scopeStackCacheEntry{stack: weak.Make(stack)}
 	i.recentIndex++
 	return stack
 }
@@ -165,12 +174,25 @@ func (i *scopeStackInterner) internPathWithHash(path *scopeStack, hash uint64) *
 		i.owner = nextScopeStackOwner.Add(1)
 	}
 	if i.byHash == nil {
-		i.byHash = make(map[uint64][]*ScopeStack)
+		i.byHash = make(map[uint64][]weak.Pointer[ScopeStack])
 	}
-	for _, candidate := range i.byHash[hash] {
-		if scopePathsEqual(path, candidate.path) {
-			return candidate
+	bucket := i.byHash[hash]
+	live := bucket[:0]
+	var canonical *ScopeStack
+	for _, reference := range bucket {
+		candidate := reference.Value()
+		if candidate == nil {
+			continue
 		}
+		live = append(live, reference)
+		if canonical == nil && scopePathsEqual(path, candidate.path) {
+			canonical = candidate
+		}
+	}
+	if canonical != nil {
+		i.storeBucket(hash, live, bucket)
+		i.afterLookup()
+		return canonical
 	}
 
 	depth := 0
@@ -193,8 +215,46 @@ func (i *scopeStackInterner) internPathWithHash(path *scopeStack, hash uint64) *
 		names:              names,
 		compatibilityNames: compatibilityNames,
 	}
-	i.byHash[hash] = append(i.byHash[hash], stack)
+	live = append(live, weak.Make(stack))
+	i.storeBucket(hash, live, bucket)
+	i.afterLookup()
 	return stack
+}
+
+func (i *scopeStackInterner) storeBucket(
+	hash uint64,
+	live []weak.Pointer[ScopeStack],
+	original []weak.Pointer[ScopeStack],
+) {
+	if len(live) == 0 {
+		delete(i.byHash, hash)
+		return
+	}
+	if len(live) < len(original) {
+		clear(original[len(live):])
+	}
+	i.byHash[hash] = live
+}
+
+func (i *scopeStackInterner) afterLookup() {
+	i.calls++
+	interval := uint64(scopeStackInternerSweepInterval)
+	if size := uint64(len(i.byHash)); size > interval {
+		interval = size
+	}
+	if i.calls-i.lastSweep < interval {
+		return
+	}
+	i.lastSweep = i.calls
+	for hash, bucket := range i.byHash {
+		live := bucket[:0]
+		for _, reference := range bucket {
+			if reference.Value() != nil {
+				live = append(live, reference)
+			}
+		}
+		i.storeBucket(hash, live, bucket)
+	}
 }
 
 func (s *ScopeStack) materializeCompatibilityNames() []string {

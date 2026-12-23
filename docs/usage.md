@@ -70,8 +70,8 @@ reconciles the unchanged tail again.
 
 ## Interned token scopes
 
-Every token carries an immutable `*ScopeStack`. Equal scope sequences produced
-by one grammar reuse the same pointer and `ScopeStackID`, even when the
+Every token carries an immutable `*ScopeStack`. While equal scope sequences are
+both live, they reuse the same pointer and `ScopeStackID`, even when the
 tokenizer reconstructed its internal state. Consumers can cache resolved styles
 by `token.ScopeStack` or `token.ScopeStack.ID()` instead of hashing strings for
 every token.

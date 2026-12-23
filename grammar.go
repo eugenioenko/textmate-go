@@ -510,8 +510,9 @@ func cloneLocation(source *Location) *Location {
 
 // lineCompatibilityScopeBudget bounds how many legacy Token.Scopes entries one
 // line may materialize. Deeply nested lines keep ScopeStack identity and
-// accessors exact while avoiding quadratic legacy slices.
-const lineCompatibilityScopeBudget = 1 << 18
+// accessors exact while avoiding quadratic legacy slices. The limit keeps
+// materialized legacy slices small compared with the line's tokenizer state.
+const lineCompatibilityScopeBudget = 1 << 14
 
 type lineTokenHandler struct {
 	tokens               []Token

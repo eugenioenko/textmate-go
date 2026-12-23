@@ -307,7 +307,7 @@ styles:
   against the theme's scope selectors. textmate-go does not include a theme
   resolver.
 
-Either way, cache the result per scope stack. Equal scope lists from one
+Either way, cache the result per scope stack. Live equal scope lists from one
 grammar share a single `*ScopeStack` pointer, so it works as a map key without
 hashing strings:
 
@@ -316,13 +316,18 @@ styles := map[*textmate.ScopeStack]Style{}
 
 style, ok := styles[token.ScopeStack]
 if !ok {
-	style = resolve(token.Scopes)
+	scopeNames := token.ScopeStack.Names()
+	if scopeNames == nil {
+		scopeNames = token.Scopes
+	}
+	style = resolve(scopeNames)
 	styles[token.ScopeStack] = style
 }
 ```
 
 `Style` and `resolve` stand for your own types. Treat `token.Scopes` as
-read-only, because tokens share it.
+read-only, because equal stacks share it. On very deep stacks `token.Scopes`
+may be nil, so use `token.ScopeStack.Names()` there.
 
 ### Limit work on untrusted input
 
