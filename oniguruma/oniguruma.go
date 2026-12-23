@@ -5,6 +5,7 @@ package oniguruma
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -12,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/eugenioenko/regexp2/v2"
+	"github.com/eugenioenko/regexp2/v2/syntax"
 )
 
 const (
@@ -31,13 +33,46 @@ type String struct {
 	content string
 	runes   []rune
 	id      uint64
+	// wordClasses caches needsOnigWord: 0 is unknown. It is not computed in
+	// NewString, which has to stay inlinable for callers to keep the String
+	// off the heap.
+	wordClasses atomic.Uint32
 }
+
+const (
+	wordClassesAgree uint32 = iota + 1
+	wordClassesDiffer
+)
 
 var nextStringID atomic.Uint64
 
 // NewString prepares text for repeated scanner searches.
 func NewString(content string) *String {
 	return &String{content: content, runes: []rune(content), id: nextStringID.Add(1)}
+}
+
+// needsOnigWord reports whether the text has a rune that is a word character
+// for only one of regexp2 and Oniguruma.
+func (s *String) needsOnigWord() bool {
+	state := s.wordClasses.Load()
+	if state == 0 {
+		state = wordClassesAgree
+		// The classes agree on ASCII, which is one rune per byte, and on
+		// every letter.
+		if len(s.runes) != len(s.content) && slices.ContainsFunc(s.runes, func(r rune) bool {
+			return r >= 0xB2 && !unicode.IsLetter(r) && isOnigWord(r) != syntax.IsWordChar(r)
+		}) {
+			state = wordClassesDiffer
+		}
+		s.wordClasses.Store(state)
+	}
+	return state == wordClassesDiffer
+}
+
+// isOnigWord is the class onigWordSource spells out for \w.
+func isOnigWord(r rune) bool {
+	return unicode.In(r, unicode.L, unicode.M, unicode.Nd, unicode.Nl, unicode.Pc, unicode.Other_Alphabetic) ||
+		r == 0xB2 || r == 0xB3 || r == 0xB9 || r >= 0xBC && r <= 0xBE
 }
 
 // Content returns the original UTF-8 string.
@@ -189,8 +224,8 @@ type diagnosticKey struct {
 	index int
 }
 
-// compiledPattern is immutable after construction so a PatternCache can share
-// it between scanners.
+// compiledPattern is immutable after construction, apart from the lazily built
+// onigWord variants, so a PatternCache can share it between scanners.
 type compiledPattern struct {
 	source     string
 	translated string
@@ -200,6 +235,12 @@ type compiledPattern struct {
 	hasZ       bool
 	broken     bool
 	variants   [variantCount]*regexp2.Regexp
+	// onigWord holds the variants compiled from onigWordSource. Only inputs
+	// for which String.needsOnigWord holds use them, so they are built on
+	// first use.
+	onigWordOnce sync.Once
+	onigWord     *[variantCount]*regexp2.Regexp
+	onigWordErr  error
 	// compileDiagnostics are replayed with the pattern's index in each scanner
 	// that uses it.
 	compileDiagnostics []Diagnostic
@@ -223,7 +264,8 @@ type cachedSearch struct {
 	missStart   int
 	missEnd     int
 
-	memo *regexp2.SearchMemo
+	memo         *regexp2.SearchMemo
+	onigWordMemo *regexp2.SearchMemo
 }
 
 const (
@@ -339,14 +381,7 @@ func newCompiledPattern(source string, timeout time.Duration) *compiledPattern {
 	pattern.hasA = containsAnchor(translated, 'A')
 	pattern.hasG = containsAnchor(translated, 'G')
 	pattern.hasZ = containsAnchor(translated, 'z') || containsAnchor(translated, 'Z')
-	compileErr := func() (err error) {
-		defer func() {
-			if value := recover(); value != nil {
-				err = regexpPanicError{operation: "compiling", value: value}
-			}
-		}()
-		return pattern.compileVariants()
-	}()
+	compileErr := pattern.compileVariants(translated, &pattern.variants)
 	if compileErr != nil {
 		pattern.broken = true
 		pattern.variants = [variantCount]*regexp2.Regexp{}
@@ -420,6 +455,7 @@ func (s *OnigScanner) FindNextMatchInto(input *String, start int, opts FindOptio
 	allowA := opts&FindOptionNotBeginString == 0
 	allowG := opts&FindOptionNotBeginPosition == 0
 	allowZ := opts&FindOptionNotEndString == 0
+	onigWord := input.needsOnigWord()
 
 	s.mu.Lock()
 	locked := true
@@ -449,9 +485,23 @@ func (s *OnigScanner) FindNextMatchInto(input *String, start int, opts FindOptio
 		var captures []Capture
 		var err error
 		cache := &s.searches[index][variant]
+		regex, memo := pattern.variants[variant], &cache.memo
+		if onigWord {
+			variants, err := pattern.onigWordVariants()
+			if err != nil {
+				diagnostics = append(diagnostics, Diagnostic{
+					Kind: DiagnosticCompileError, PatternIndex: index,
+					Pattern: pattern.source, Translated: pattern.translated, Message: err.Error(),
+				})
+				continue
+			}
+			if variants[variant] != regex {
+				regex, memo = variants[variant], &cache.onigWordMemo
+			}
+		}
 		if cache.limitInputID != input.id {
 			cache.limitInputID = input.id
-			cache.limit = pattern.variants[variant].LastPossibleStart(input.runes)
+			cache.limit = regex.LastPossibleStart(input.runes)
 		}
 		if cache.limit < start {
 			continue
@@ -470,16 +520,16 @@ func (s *OnigScanner) FindNextMatchInto(input *String, start int, opts FindOptio
 				if maxStartExclusive >= 0 && from >= maxStartExclusive {
 					continue
 				}
-				if cache.memo == nil {
-					cache.memo = pattern.variants[variant].NewSearchMemo()
+				if *memo == nil {
+					*memo = regex.NewSearchMemo()
 				}
-				captures, err = s.match(pattern.variants[variant], input.runes, from, maxStartExclusive, cache.memo, cache.captures[:0])
+				captures, err = s.match(regex, input.runes, from, maxStartExclusive, *memo, cache.captures[:0])
 				// A bounded miss only proves that the pattern cannot beat this
 				// call's winner, unless the memo proved more. It may still match
 				// later on the same input.
 				missEnd := maxStartExclusive
-				if err == nil && len(captures) == 0 && maxStartExclusive >= 0 && cache.memo != nil {
-					missEnd = max(missEnd, cache.memo.NoMatchBefore())
+				if err == nil && len(captures) == 0 && maxStartExclusive >= 0 && *memo != nil {
+					missEnd = max(missEnd, (*memo).NoMatchBefore())
 				}
 				if err == nil && (len(captures) != 0 || maxStartExclusive < 0 || missEnd > len(input.runes)) {
 					cache.inputID = input.id
@@ -496,7 +546,7 @@ func (s *OnigScanner) FindNextMatchInto(input *String, start int, opts FindOptio
 				}
 			}
 		} else {
-			captures, err = s.match(pattern.variants[variant], input.runes, start, maxStartExclusive, nil, s.captures[:0])
+			captures, err = s.match(regex, input.runes, start, maxStartExclusive, nil, s.captures[:0])
 			s.captures = captures
 		}
 		if err != nil {
@@ -576,9 +626,36 @@ func (p *compiledPattern) variantKey(allowA, allowG, allowZ bool) uint8 {
 	return key
 }
 
+// onigWordVariants returns the variants to search an input for which
+// String.needsOnigWord holds. They are p.variants when the pattern has no word
+// escape.
+func (p *compiledPattern) onigWordVariants() (*[variantCount]*regexp2.Regexp, error) {
+	p.onigWordOnce.Do(func() {
+		source := stripSyntaxComments(p.source)
+		rewritten := onigWordSource(source)
+		if rewritten == source {
+			p.onigWord = &p.variants
+			return
+		}
+		translated, err := translatePattern(translateInlineOptions(rewritten))
+		if _, partial := err.(*partialTranslationError); err != nil && !partial {
+			p.onigWordErr = err
+			return
+		}
+		p.onigWord = new([variantCount]*regexp2.Regexp)
+		p.onigWordErr = p.compileVariants(translated, p.onigWord)
+	})
+	return p.onigWord, p.onigWordErr
+}
+
 // compileVariants fills every slot of variants: a slot whose anchor the
 // pattern lacks aliases the slot where that anchor is allowed.
-func (p *compiledPattern) compileVariants() error {
+func (p *compiledPattern) compileVariants(translated string, variants *[variantCount]*regexp2.Regexp) (err error) {
+	defer func() {
+		if value := recover(); value != nil {
+			err = regexpPanicError{operation: "compiling", value: value}
+		}
+	}()
 	for key := range uint8(variantCount) {
 		allowA := key&variantAllowA != 0
 		allowG := key&variantAllowG != 0
@@ -587,7 +664,7 @@ func (p *compiledPattern) compileVariants() error {
 		if canonical != key {
 			continue
 		}
-		source := p.translated
+		source := translated
 		if p.hasA && !allowA {
 			source = neutralizeAnchors(source, "A")
 		}
@@ -606,13 +683,13 @@ func (p *compiledPattern) compileVariants() error {
 			return err
 		}
 		regex.MatchTimeout = p.timeout
-		p.variants[key] = regex
+		variants[key] = regex
 	}
 	for key := range uint8(variantCount) {
 		allowA := key&variantAllowA != 0
 		allowG := key&variantAllowG != 0
 		allowZ := key&variantAllowZ != 0
-		p.variants[key] = p.variants[p.variantKey(allowA, allowG, allowZ)]
+		variants[key] = variants[p.variantKey(allowA, allowG, allowZ)]
 	}
 	return nil
 }
@@ -709,6 +786,52 @@ func neutralizeAnchors(source, anchors string) string {
 			inClass = false
 		}
 		result.WriteRune(runes[index])
+	}
+	return result.String()
+}
+
+// onigWordSource spells out \w, \W, \b and \B, which regexp2 evaluates with
+// the .NET word class. Oniguruma's is \p{Word}, plus six Latin-1 superscripts
+// and fractions outside a character class. source must be free of comments.
+func onigWordSource(source string) string {
+	const (
+		word        = `[\p{Word}\x{B2}\x{B3}\x{B9}\x{BC}-\x{BE}]`
+		notWord     = `[^\p{Word}\x{B2}\x{B3}\x{B9}\x{BC}-\x{BE}]`
+		boundary    = `(?:(?<=` + word + `)(?!` + word + `)|(?<!` + word + `)(?=` + word + `))`
+		notBoundary = `(?:(?<=` + word + `)(?=` + word + `)|(?<!` + word + `)(?!` + word + `))`
+	)
+	runes := []rune(source)
+	var result strings.Builder
+	classEndIndex := 0
+	for index := 0; index < len(runes); index++ {
+		if runes[index] == '[' && index >= classEndIndex {
+			if end := classEnd(runes, index); end != -1 {
+				classEndIndex = end
+			}
+		}
+		if runes[index] != '\\' || index+1 == len(runes) {
+			result.WriteRune(runes[index])
+			continue
+		}
+		index++
+		inClass := index < classEndIndex
+		switch next := runes[index]; {
+		case next == 'w' && inClass:
+			result.WriteString(`\p{Word}`)
+		case next == 'W' && inClass:
+			result.WriteString(`\P{Word}`)
+		case next == 'w':
+			result.WriteString(word)
+		case next == 'W':
+			result.WriteString(notWord)
+		case next == 'b' && !inClass:
+			result.WriteString(boundary)
+		case next == 'B' && !inClass:
+			result.WriteString(notBoundary)
+		default:
+			result.WriteRune('\\')
+			result.WriteRune(next)
+		}
 	}
 	return result.String()
 }
@@ -1377,7 +1500,7 @@ var onigurumaProperties = map[string]string{
 	"titlecaseletter": `\p{Lt}`,
 	"upper":           `\p{Lu}\p{Other_Uppercase}`,
 	"uppercaseletter": `\p{Lu}`,
-	"word":            `\p{L}\p{M}\p{N}\p{Pc}`,
+	"word":            `\p{L}\p{M}\p{Nd}\p{Nl}\p{Pc}\p{Other_Alphabetic}`,
 	"xdigit":          `0-9A-Fa-f`,
 	"xids":            `\p{L}\p{Nl}\p{Other_ID_Start}`,
 	"xidc":            `\p{L}\p{Nl}\p{Mn}\p{Mc}\p{Nd}\p{Pc}\p{Other_ID_Start}\p{Other_ID_Continue}`,
