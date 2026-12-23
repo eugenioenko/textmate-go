@@ -7,13 +7,13 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { formatReport } from './performance-report.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const benchmarkDir = path.join(root, 'benchmarks/textmate');
 const baseDir = path.resolve(process.env.BASE_DIR ?? '');
 const count = Number(process.env.COUNT ?? 3);
 const benchTime = process.env.BENCH_TIME ?? '500ms';
-const marker = '<!-- textmate-go-performance -->';
 
 if (!process.env.BASE_DIR) throw new Error('BASE_DIR must name the base checkout');
 if (!fs.existsSync(path.join(baseDir, 'go.mod'))) throw new Error(`${baseDir} is not a Go module`);
@@ -77,14 +77,6 @@ function collect(output, results) {
   }
 }
 
-const short = (value, fallback) => value ? value.slice(0, 12) : fallback;
-const percent = (next, previous) => {
-  if (!Number.isFinite(next) || !Number.isFinite(previous) || previous === 0) return 'n/a';
-  const change = ((next / previous) - 1) * 100;
-  if (Math.abs(change) < 0.05) return '0.0%';
-  return `${change >= 0 ? '+' : ''}${change.toFixed(1)}%`;
-};
-
 try {
   console.error('building PR and base benchmark binaries...');
   const headRegexpVersion = compile(headBinary, root);
@@ -100,54 +92,14 @@ try {
     for (const [binary, results] of order) collect(run(binary), results);
   }
 
-  for (const test of cases) {
-    if (!head[test.name]) throw new Error(`missing benchmark result for ${test.name}`);
-  }
-  // The base skips a case whose grammar it does not embed yet.
-  const compared = cases.filter((test) => base[test.name]);
-  const added = cases.filter((test) => !base[test.name]);
-  if (compared.length === 0) throw new Error('the base produced no benchmark results');
-
-  const baseLabel = short(process.env.BASE_SHA, 'base');
-  const headLabel = short(process.env.HEAD_SHA, 'PR');
-  const ratios = compared.map((test) => head[test.name].nsPerLine / base[test.name].nsPerLine);
-  const geometricChange = (Math.exp(ratios.reduce((sum, ratio) => sum + Math.log(ratio), 0) / ratios.length) - 1) * 100;
-  const scope = added.length === 0
-    ? `All ${cases.length} core + extended cases`
-    : `${compared.length} of ${cases.length} core + extended cases (${added.map((test) => test.name).join(', ')}: no grammar in the base)`;
-  const lines = [
-    marker,
-    '## TextMate Go performance',
-    '',
-    `${scope}, comparing \`${baseLabel}\` with \`${headLabel}\` on the same runner. ` +
-      `Values are the fastest of ${count} alternating passes at ${benchTime} per case.`,
-    '',
-    `Geometric-mean time change: **${geometricChange >= 0 ? '+' : ''}${geometricChange.toFixed(1)}%**.`,
-    '',
-    `regexp2 dependency: base \`${baseRegexpVersion}\`; PR \`${headRegexpVersion}\`.`,
-    '',
-    '| Case | Base us/line | PR us/line | Time change | Base allocs/line | PR allocs/line | Allocation change |',
-    '| --- | ---: | ---: | ---: | ---: | ---: | ---: |',
-  ];
-  for (const test of cases) {
-    const after = head[test.name];
-    const headAllocs = after.allocsPerOp / test.lines;
-    const before = base[test.name];
-    if (!before) {
-      lines.push(
-        `| ${test.name} | — | ${(after.nsPerLine / 1000).toFixed(1)} | new | — | ${headAllocs.toFixed(1)} | new |`,
-      );
-      continue;
-    }
-    const baseAllocs = before.allocsPerOp / test.lines;
-    lines.push(
-      `| ${test.name} | ${(before.nsPerLine / 1000).toFixed(1)} | ${(after.nsPerLine / 1000).toFixed(1)} | ` +
-      `${percent(after.nsPerLine, before.nsPerLine)} | ${baseAllocs.toFixed(1)} | ${headAllocs.toFixed(1)} | ` +
-      `${percent(headAllocs, baseAllocs)} |`,
-    );
-  }
-  lines.push('', '_Timing changes are informational because shared CI runners are noisy; a benchmark error still fails the job._', '');
-  const report = lines.join('\n');
+  const results = {
+    baseSHA: process.env.BASE_SHA,
+    headSHA: process.env.HEAD_SHA,
+    baseRegexpVersion, headRegexpVersion, count, benchTime,
+    cases: cases.map(({ name, lines }) => ({ name, lines, before: base[name], after: head[name] })),
+  };
+  const report = formatReport(results);
+  if (process.env.RESULTS_FILE) fs.writeFileSync(process.env.RESULTS_FILE, JSON.stringify(results));
   console.log(report);
   if (process.env.REPORT_FILE) fs.writeFileSync(process.env.REPORT_FILE, report);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, report);

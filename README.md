@@ -481,8 +481,8 @@ manual dispatches. A green required check covers:
   fixtures across 14 themes;
 - standalone tokenization of all 166 embedded corpus files, plus parsing and
   loading all 260 pinned source grammars and scanning their 34,698 regex fields;
-- base-versus-PR performance results for all 20 benchmark cases, posted as one
-  updated PR comment.
+- base-versus-PR performance results for the full benchmark corpus, posted in
+  one updated comment on each PR, including PRs from forks.
 
 Benchmark timing is informational because shared runners are noisy. Correctness,
 corpus, and benchmark execution failures block the merge.
