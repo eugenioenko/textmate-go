@@ -1,0 +1,37 @@
+name: PR performance comment
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+  pull-requests: write
+
+jobs:
+  comment:
+    if: >-
+      github.event_name == 'pull_request_target' ||
+      (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.path == '.github/workflows/ci.yml')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    concurrency:
+      group: >-
+        performance-${{ github.event.pull_request.head.repo.full_name || github.event.workflow_run.head_repository.full_name
+        }}-${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch }}
+    steps:
+      # Never check out PR code with the write token, even when the PR targets another branch.
+      - name: Check out trusted publisher
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Create or update the performance comment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node benchmarks/upsert-performance-comment.mjs
